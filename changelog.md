@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Documentation
 
+- **Proofpoint sourcetypes in `siem-queries.md` (2026-11-28).** The CIM cheat-sheet named the TAP sourcetype `proofpoint:tap:siem`, which no Splunk add-on writes: the TAP modular input's sourcetype is `proofpoint_tap_siem` (its scheme name in the add-on's own errors, and the name the CCX Extensions for Proofpoint Products listing, Splunkbase app 6339, gives). The row also filed `pps_messagelog` under TAP; it belongs to Proofpoint on Demand. Found by a cross-repository drift check against `kj299/siem_fun`, whose Splunkbase catalogue cites both names. A SPL starter written from the old row would have returned nothing.
+
 - **Reconciliation pass (2026-11-24).** Follows the 2026-11-21 audit and catches what landed since:
   - **#260's retry paragraph** had been appended to four docs under the all-feed handoff heading, and `docs/report-runbook.md` still said the ThreatFox producer makes "no retries". The fact now sits in each doc's description of the ThreatFox producer.
   - **Skill vs tools.** `SKILL.md` and the standalone skill now say how to pass `time_range` (the tools parse only `h`/`d`; only five feeds apply the window at all), the enrichment tools' input caps, and that enrichment returns no ledger entry. Tool docstrings and the MCP README example used `access_level` values the schema rejects; they now use `free`/`premium`/`enterprise`.

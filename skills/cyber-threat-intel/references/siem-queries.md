@@ -212,7 +212,7 @@ When the threat is tied to a known product, map its raw `sourcetype` to a CIM da
 | Cisco (`cisco:asa` / `cisco:umbrella:dns` / `cisco:ise:syslog`) | Network_Traffic+Authentication / Network_Resolution+Web / Authentication |
 | CrowdStrike (`crowdstrike:events:sensor`) | Endpoint, Malware, Intrusion_Detection (FDR field names differ — verify) |
 | Microsoft Defender (`ms:defender:atp:alerts`) | Alerts, Malware, Endpoint |
-| Proofpoint (`proofpoint:tap:siem` / `pps_messagelog`) | Email+Malware / Email |
+| Proofpoint TAP (`proofpoint_tap_siem`) / Proofpoint on Demand (`pps_messagelog`) | Email+Malware / Email |
 | Cloudflare (`cloudflare:json`) | Web / Network_Resolution (Gateway DNS) |
 | Web proxy generic (`bluecoat:proxysg:access:*`, `squid:access`) | Web |
 
