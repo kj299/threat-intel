@@ -94,6 +94,8 @@ threat-intel/
 |   +-- protocol-adapters.md                          # bring-your-own-endpoint transports (gRPC/MQTT/WS/GraphQL/ZMQ)
 |   +-- feed-operations.md                            # per-feed access states, evidence and what still needs verifying
 |   +-- daily-briefing-manifest.md                    # the manual all-feed daily handoff: contract, limits, gaps
+|   +-- private-feed-handoff.md                       # review draft: private companion-repository handoff for daily feeds
+|   +-- examples/private-daily-feeds-prefetch.yml     # inert workflow template for that companion (not an active workflow)
 |   +-- releases/                                     # historical release notes (never edited to match today)
 +-- changelog.md
 +-- contributing.md
@@ -116,6 +118,7 @@ threat-intel/
 |   +-- consume_threatfox.py                          # validates a ThreatFox data artifact for a daily report
 |   +-- refresh_threatfox.py                          # maintainer-side: one dispatch of threatfox-prefetch, returns a pointer
 |   +-- consume_daily_feeds.py                        # validates the all-feed daily-feed-data artifact
+|   +-- consume_private_daily_feeds.py                # validates a private companion's artifact against independent GitHub metadata
 |   +-- daily_source_roster.py                        # emits every matrix source as an unattempted receipt
 |   +-- government_coverage.py                        # government-advisory plan + receipt validator
 +-- tests/invalid/                                    # negative fixtures (must be rejected)
