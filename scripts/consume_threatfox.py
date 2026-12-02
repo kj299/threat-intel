@@ -67,7 +67,8 @@ def zero_fit_counts(block, summary):
 
 
 def consume(
-    payload, run, artifact, jobs, *, report_end, expected_sha, max_age_minutes=120
+    payload, run, artifact, jobs, *, report_end, expected_sha, max_age_minutes=120,
+    expected_repository="kj299/threat-intel",
 ):
     result = {
         "source": "ThreatFox",
@@ -99,7 +100,7 @@ def consume(
         }
         route = routes.get(run["path"])
         if (
-            run["repository"]["full_name"] != "kj299/threat-intel"
+            run["repository"]["full_name"] != expected_repository
             or route is None
             or run["head_branch"] != "main"
             or run["head_sha"] != expected_sha

@@ -583,6 +583,7 @@ tests/
 ├── test_pipeline_duplication.py  #84 trip-wire: IOC/CVE pipelines must not diverge
 ├── test_prefetch_feeds.py Report-path fetcher: credential refusal, EPSS, OSV + VirusTotal wiring
 ├── test_daily_feed_handoff.py  Daily artifact provenance, coverage and isolation
+├── test_consume_private_daily_feeds.py  Private companion artifact verifier: repository/run binding, visibility, digest, traversal, freshness
 ├── test_live_feeds.py     Live endpoint checks (pytest -m live; deselected by default)
 ├── test_misp_zmq.py       MISP ZeroMQ subscriber tests
 ├── test_executive_render.py  Executive HTML renderer tests

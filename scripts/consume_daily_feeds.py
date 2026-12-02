@@ -23,7 +23,8 @@ REGISTRY = {
 }
 
 
-def consume(payload, run, artifact, jobs, *, report_end, expected_sha):
+def consume(payload, run, artifact, jobs, *, report_end, expected_sha,
+            expected_repository="kj299/threat-intel"):
     result = {
         "status": "unverified", "candidate_data": None,
         "report_start": (report_end - timedelta(days=1)).isoformat(),
@@ -38,7 +39,7 @@ def consume(payload, run, artifact, jobs, *, report_end, expected_sha):
         ],
     }
     try:
-        if (run["repository"]["full_name"] != "kj299/threat-intel"
+        if (run["repository"]["full_name"] != expected_repository
                 or run["path"] != ".github/workflows/daily-feeds-prefetch.yml"
                 or run["head_branch"] != "main" or run["head_sha"] != expected_sha
                 or run["event"] != "workflow_dispatch"
@@ -95,7 +96,8 @@ def consume(payload, run, artifact, jobs, *, report_end, expected_sha):
             artifact_id=artifact["id"], generated_at=generated.isoformat(),
             acquisition_between=[collected_start.isoformat(), generated.isoformat()],
             threatfox=consume_threatfox(payload, run, artifact, jobs,
-                                       report_end=report_end, expected_sha=expected_sha),
+                                       report_end=report_end, expected_sha=expected_sha,
+                                       expected_repository=expected_repository),
         )
     except ArtifactInputError as exc:
         result["reason"] = str(exc)
