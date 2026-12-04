@@ -35,6 +35,36 @@ publication and update dates separately from the CVE's original disclosure date.
 Keep government corroboration as another citation on the existing finding;
 absence of a new finding is not a reason to discard a new government advisory.
 
+## Recovering a selected CVE record when the advisory cannot be read
+
+If the vendor page is JavaScript-only or CVE.org/NVD is unavailable, use the
+[CVE Program's official CVE List V5 repository](https://github.com/CVEProject/cvelistV5)
+to retrieve the exact named CVE's JSON record. Open the actual file in the
+publisher repository, not a search snippet or look-alike mirror. This is a
+per-CVE evidence fallback, not a new feed or a substitute for either required
+government advisory check, the CISA KEV catalog, or NVD enrichment.
+
+- Require a matching `cveMetadata.cveId`, a `PUBLISHED` state, and attributable
+  `containers.cna.providerMetadata`. Compare `datePublished` and
+  `dateUpdated` with the edition cutoff. If a revision is newer than the
+  cutoff, pin the last attributable in-window version or leave its current
+  fields out of the windowed claims.
+- Use the CNA's affected product, platform, branches and build ranges. Cite
+  the exact record and distinguish CNA data from any separately attributed ADP
+  enrichment. For exploitation claims use explicit authoritative evidence;
+  CVE publication, severity, and a later generic modification are not such evidence.
+- Keep the failed direct route in the ledger; record this recovery separately
+  and do not mark the original source consulted. Do not follow exploit or
+  embedded third-party links as part of the fallback.
+
+Verified examples from the December 4, 2026 edition:
+[Acronis CNA record](https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2026/87xxx/CVE-2026-87887.json)
+preserves a vulnerable newer branch even though an older branch contains the
+fix; [Amazon CNA record](https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2026/144xxx/CVE-2026-144226.json)
+distinguishes installing the fixed version from applying permissions to
+existing data. These illustrate the recovery process, not fresh findings in
+future editions.
+
 ## Evidence and freshness gates
 
 Record each attempt as `target` (the URL or query), `route` (`primary`, `fallback`, `previous_year`, `crosscheck`, `content`),
