@@ -65,6 +65,8 @@ Rules for changing this list (they bind `original-prompt.md` and the `standalone
 
 - Team Cymru — team-cymru.com — community threat recon / no-cost services [SHOULD]
 - Volexity — volexity.com — APT and memory-forensics research [SHOULD]
+- Elastic Security Labs — elastic.co/security-labs — malware and intrusion research with published detection and hunting logic (EQL/ES|QL) [SHOULD]
+- Wiz Research — wiz.io/blog — cloud intrusion research; cloud-control-plane and agentic-AI attack tradecraft [SHOULD]
 
 ## Tier 3: Search Engines & Aggregators
 - GreyNoise — greynoise.io — mass-exploitation telemetry [MUST]
