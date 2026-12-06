@@ -99,7 +99,7 @@ Format: `name — domain — what it provides [MUST | SHOULD]`. `[MUST]` marks p
 - CrowdStrike Falcon Intelligence — crowdstrike.com/blog — adversary profiles [MUST]
 - Microsoft Threat Intelligence — microsoft.com/security/blog — MSTIC, nation-state [MUST]
 - Cisco Talos — blog.talosintelligence.com — malware analysis [MUST]
-- Palo Alto Unit 42, SentinelLabs, Secureworks CTU, Sophos X-Ops, Trend Micro Research, FortiGuard Labs, ESET Research, Check Point Research, Proofpoint Threat Insight, Microsoft Security Blog, Team Cymru, Volexity, Q-Feeds (qfeeds.com — real-time IP/URL/DNS CTI feeds; subscription required) [SHOULD]
+- Palo Alto Unit 42, SentinelLabs, Secureworks CTU, Sophos X-Ops, Trend Micro Research, FortiGuard Labs, ESET Research, Check Point Research, Proofpoint Threat Insight, Microsoft Security Blog, Team Cymru, Volexity, Elastic Security Labs, Wiz Research, Q-Feeds (qfeeds.com — real-time IP/URL/DNS CTI feeds; subscription required) [SHOULD]
 - Attack-surface: BinaryEdge, ONYPHE, SecurityTrails [SHOULD]
 
 ### Tier 3: Search Engines & Aggregators

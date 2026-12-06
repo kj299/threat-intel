@@ -164,11 +164,11 @@ DeviceEvents
 
 ### Application runtime spawning a burst of commands (T1059.004 / T1505.003)
 
-Behaviour-anchored rather than IOC-anchored: an AI-orchestrated intrusion changes addresses and tools faster than a block list, but each command it runs through a web application still arrives as a process. Source: Microsoft Threat Intelligence (2026-12-01, CyberStrikeAI ISP intrusion), whose published hunt looks for "bursts of at least 20 distinct command lines per host in a one-minute window where PHP, Java, or Node.js appears as the initiating process or its parent". Schema dependency: CIM `Endpoint.Processes` (`parent_process_name`, `process`); Defender XDR `DeviceProcessEvents`. CIM carries no grandparent, so the Splunk side reads the direct parent only and misses a shell started by a shell the runtime started; the KQL side reads both. Build servers and application deploys also burst: baseline before alerting.
+Behaviour-anchored rather than IOC-anchored: an AI-orchestrated intrusion changes addresses and tools faster than a block list, but each command it runs through a web application still arrives as a process. Source: Microsoft Threat Intelligence (2026-12-01, CyberStrikeAI ISP intrusion), whose published hunt looks for "bursts of at least 20 distinct command lines per host in a one-minute window where PHP, Java, or Node.js appears as the initiating process or its parent". Schema dependency: CIM `Endpoint.Processes` (`parent_process_name`, `process`); Defender XDR `DeviceProcessEvents`. Process names carry `.exe` on Windows, so each runtime is listed in both forms (`php*` covers `php-cgi.exe` and Debian's `php-fpm8.2`). CIM carries no grandparent, so the Splunk side reads the direct parent only and misses a shell started by a shell the runtime started; the KQL side reads both. Build servers and application deploys also burst: baseline before alerting.
 
 ```spl
 | tstats summariesonly=true dc(Processes.process) AS distinct_commands count from datamodel=Endpoint.Processes
-  where (Processes.parent_process_name="php*" OR Processes.parent_process_name IN ("java","node"))
+  where (Processes.parent_process_name="php*" OR Processes.parent_process_name IN ("java","java.exe","node","node.exe"))
   by Processes.dest, Processes.parent_process_name, _time span=1m
 | rename Processes.* AS *
 | where distinct_commands >= 20
@@ -176,8 +176,8 @@ Behaviour-anchored rather than IOC-anchored: an AI-orchestrated intrusion change
 ```kql
 DeviceProcessEvents
 | where TimeGenerated > ago(1d)
-| where InitiatingProcessFileName startswith "php" or InitiatingProcessFileName in~ ("java", "node")
-    or InitiatingProcessParentFileName startswith "php" or InitiatingProcessParentFileName in~ ("java", "node")
+| where InitiatingProcessFileName startswith "php" or InitiatingProcessFileName in~ ("java", "java.exe", "node", "node.exe")
+    or InitiatingProcessParentFileName startswith "php" or InitiatingProcessParentFileName in~ ("java", "java.exe", "node", "node.exe")
 | summarize DistinctCommands = dcount(ProcessCommandLine), Events = count()
     by DeviceId, DeviceName, bin(TimeGenerated, 1m)
 | where DistinctCommands >= 20
@@ -185,14 +185,14 @@ DeviceProcessEvents
 
 ### One external address using several client families in a minute (T1595 / T1190)
 
-An agent loop works through its toolbox as the task demands, so one source address can send curl, a Python client, a browser User-Agent and an AWS client inside one minute. The hunt counts client *families*, not any one string, so it survives a framework rotating its User-Agent. Source: Elastic Security Labs (2026-11-13), whose ES|QL hunt sets three families and 20 requests per source per minute and excludes private, loopback, link-local, carrier-grade NAT and multicast sources; Elastic says to baseline build systems, monitoring scripts, AWS CLI users and shared NAT first. Schema dependency: CIM `Web.Web` (`src`, `http_user_agent`); ASIM `_Im_WebSession` (`SrcIpAddr`, `HttpUserAgent`). A framework that returns from a new address starts a new window.
+An agent loop works through its toolbox as the task demands, so one source address can send curl, a Python client, a browser User-Agent and an AWS client inside one minute. The hunt counts client *families*, not any one string, so it survives a framework rotating its User-Agent. Source: Elastic Security Labs (2026-11-13), whose ES|QL hunt sets three families and 20 requests per source per minute and excludes thirteen ranges -- private, loopback, link-local, carrier-grade NAT, "this network" (0.0.0.0/8), multicast and broadcast for IPv4, and loopback, unique-local, link-local and multicast for IPv6; Elastic says to baseline build systems, monitoring scripts, AWS CLI users and shared NAT first. Schema dependency: CIM `Web.Web` (`src`, `http_user_agent`); ASIM `_Im_WebSession` (`SrcIpAddr`, `HttpUserAgent`). A framework that returns from a new address starts a new window.
 
 ```spl
 | tstats summariesonly=true count from datamodel=Web.Web
   where (Web.http_user_agent="curl*" OR Web.http_user_agent="python*" OR Web.http_user_agent="norma*" OR Web.http_user_agent="mozilla/5.0*" OR Web.http_user_agent="boto3*" OR Web.http_user_agent="aws-cli*")
   by Web.src, Web.http_user_agent, _time span=1m
 | rename Web.* AS *
-| where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("224.0.0.0/4",src))
+| where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("0.0.0.0/8",src) OR cidrmatch("224.0.0.0/4",src) OR cidrmatch("255.255.255.255/32",src) OR cidrmatch("::1/128",src) OR cidrmatch("fc00::/7",src) OR cidrmatch("fe80::/10",src) OR cidrmatch("ff00::/8",src))
 | eval ua=lower(http_user_agent), family=case(like(ua,"boto3%") OR like(ua,"aws-cli%"),"aws", like(ua,"python%"),"python", like(ua,"curl%"),"curl", like(ua,"norma%"),"norma", like(ua,"mozilla/5.0%"),"browser")
 | stats sum(count) AS requests dc(family) AS families values(http_user_agent) AS user_agents by src, _time
 | where families >= 3 AND requests >= 20
@@ -201,7 +201,7 @@ An agent loop works through its toolbox as the task demands, so one source addre
 _Im_WebSession(starttime=ago(7d))
 | where isnotempty(SrcIpAddr)
 | where iff(SrcIpAddr contains ":", not(ipv6_is_in_any_range(SrcIpAddr, "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")),
-    not(ipv4_is_in_any_range(SrcIpAddr, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4")))
+    not(ipv4_is_in_any_range(SrcIpAddr, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4", "255.255.255.255/32")))
 | extend ua = tolower(HttpUserAgent)
 | extend Family = case(ua startswith "boto3" or ua startswith "aws-cli", "aws",
     ua startswith "python", "python", ua startswith "curl", "curl",
@@ -211,7 +211,7 @@ _Im_WebSession(starttime=ago(7d))
     by SrcIpAddr, bin(TimeGenerated, 1m)
 | where Families >= 3 and Requests >= 20
 ```
-The KQL side tests IPv6 sources against IPv6 ranges: `ipv4_is_in_any_range` returns null for an IPv6 string, and `where not(null)` would drop every IPv6 source without a word. The SPL `cidrmatch` list is IPv4 only; add `cidrmatch("fc00::/7",src)` and the other IPv6 ranges where the proxy logs IPv6 sources.
+Both sides exclude the same thirteen ranges as Elastic's query. The KQL side tests IPv6 sources against IPv6 ranges: `ipv4_is_in_any_range` returns null for an IPv6 string, and `where not(null)` would drop every IPv6 source without a word.
 
 ## Coverage check / discovery starters (pair one with every query)
 
