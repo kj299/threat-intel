@@ -893,7 +893,9 @@ jobs:
           # are not listed. Guard against reintroduction of the domains removed
           # in v1.19.0 (and their org names) in any of the four source files.
           # Historical mentions in changelog.md / spec.yaml version_history are
-          # intentionally out of scope.
+          # intentionally out of scope. ThreatBook (CN) was never listed here; it is
+          # denied because a sibling detection pack cites its research, which is
+          # the route it would arrive by.
           import pathlib, re, sys
           FILES = [
               "skills/cyber-threat-intel/references/source-matrix.md",
@@ -901,7 +903,7 @@ jobs:
               "standalone/cyber-threat-intel-prompt.md",
               "standalone/cyber-threat-intel-skill.md",
           ]
-          DENY = ["securelist.com", "kaspersky", "fofa.info", "zoomeye"]
+          DENY = ["securelist.com", "kaspersky", "fofa.info", "zoomeye", "threatbook"]
           hits = []
           for f in FILES:
               text = pathlib.Path(f).read_text(encoding="utf-8").lower()

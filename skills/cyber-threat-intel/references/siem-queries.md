@@ -164,11 +164,11 @@ DeviceEvents
 
 ### Application runtime spawning a burst of commands (T1059.004 / T1505.003)
 
-Behaviour-anchored rather than IOC-anchored: an AI-orchestrated intrusion changes addresses and tools faster than a block list, but each command it runs through a web application still arrives as a process. Source: Microsoft Threat Intelligence (2026-12-01, CyberStrikeAI ISP intrusion), whose published hunt looks for "bursts of at least 20 distinct command lines per host in a one-minute window where PHP, Java, or Node.js appears as the initiating process or its parent". Schema dependency: CIM `Endpoint.Processes` (`parent_process_name`, `process`); Defender XDR `DeviceProcessEvents`. CIM carries no grandparent, so the Splunk side reads the direct parent only and misses a shell started by a shell the runtime started; the KQL side reads both. Build servers and application deploys also burst: baseline before alerting.
+Behaviour-anchored rather than IOC-anchored: an AI-orchestrated intrusion changes addresses and tools faster than a block list, but each command it runs through a web application still arrives as a process. Source: Microsoft Threat Intelligence (2026-12-01, CyberStrikeAI ISP intrusion), whose published hunt looks for "bursts of at least 20 distinct command lines per host in a one-minute window where PHP, Java, or Node.js appears as the initiating process or its parent". Schema dependency: CIM `Endpoint.Processes` (`parent_process_name`, `process`); Defender XDR `DeviceProcessEvents`. Process names carry `.exe` on Windows, so each runtime is listed in both forms (`php*` covers `php-cgi.exe` and Debian's `php-fpm8.2`). CIM carries no grandparent, so the Splunk side reads the direct parent only and misses a shell started by a shell the runtime started; the KQL side reads both. Build servers and application deploys also burst: baseline before alerting.
 
 ```spl
 | tstats summariesonly=true dc(Processes.process) AS distinct_commands count from datamodel=Endpoint.Processes
-  where (Processes.parent_process_name="php*" OR Processes.parent_process_name IN ("java","node"))
+  where (Processes.parent_process_name="php*" OR Processes.parent_process_name IN ("java","java.exe","node","node.exe"))
   by Processes.dest, Processes.parent_process_name, _time span=1m
 | rename Processes.* AS *
 | where distinct_commands >= 20
@@ -176,8 +176,8 @@ Behaviour-anchored rather than IOC-anchored: an AI-orchestrated intrusion change
 ```kql
 DeviceProcessEvents
 | where TimeGenerated > ago(1d)
-| where InitiatingProcessFileName startswith "php" or InitiatingProcessFileName in~ ("java", "node")
-    or InitiatingProcessParentFileName startswith "php" or InitiatingProcessParentFileName in~ ("java", "node")
+| where InitiatingProcessFileName startswith "php" or InitiatingProcessFileName in~ ("java", "java.exe", "node", "node.exe")
+    or InitiatingProcessParentFileName startswith "php" or InitiatingProcessParentFileName in~ ("java", "java.exe", "node", "node.exe")
 | summarize DistinctCommands = dcount(ProcessCommandLine), Events = count()
     by DeviceId, DeviceName, bin(TimeGenerated, 1m)
 | where DistinctCommands >= 20
@@ -185,14 +185,14 @@ DeviceProcessEvents
 
 ### One external address using several client families in a minute (T1595 / T1190)
 
-An agent loop works through its toolbox as the task demands, so one source address can send curl, a Python client, a browser User-Agent and an AWS client inside one minute. The hunt counts client *families*, not any one string, so it survives a framework rotating its User-Agent. Source: Elastic Security Labs (2026-11-13), whose ES|QL hunt sets three families and 20 requests per source per minute and excludes private, loopback, link-local, carrier-grade NAT and multicast sources; Elastic says to baseline build systems, monitoring scripts, AWS CLI users and shared NAT first. Schema dependency: CIM `Web.Web` (`src`, `http_user_agent`); ASIM `_Im_WebSession` (`SrcIpAddr`, `HttpUserAgent`). A framework that returns from a new address starts a new window.
+An agent loop works through its toolbox as the task demands, so one source address can send curl, a Python client, a browser User-Agent and an AWS client inside one minute. The hunt counts client *families*, not any one string, so it survives a framework rotating its User-Agent. Source: Elastic Security Labs (2026-11-13), whose ES|QL hunt sets three families and 20 requests per source per minute and excludes thirteen ranges -- private, loopback, link-local, carrier-grade NAT, "this network" (0.0.0.0/8), multicast and broadcast for IPv4, and loopback, unique-local, link-local and multicast for IPv6; Elastic says to baseline build systems, monitoring scripts, AWS CLI users and shared NAT first. Schema dependency: CIM `Web.Web` (`src`, `http_user_agent`); ASIM `_Im_WebSession` (`SrcIpAddr`, `HttpUserAgent`). A framework that returns from a new address starts a new window.
 
 ```spl
 | tstats summariesonly=true count from datamodel=Web.Web
   where (Web.http_user_agent="curl*" OR Web.http_user_agent="python*" OR Web.http_user_agent="norma*" OR Web.http_user_agent="mozilla/5.0*" OR Web.http_user_agent="boto3*" OR Web.http_user_agent="aws-cli*")
   by Web.src, Web.http_user_agent, _time span=1m
 | rename Web.* AS *
-| where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("224.0.0.0/4",src))
+| where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("0.0.0.0/8",src) OR cidrmatch("224.0.0.0/4",src) OR cidrmatch("255.255.255.255/32",src) OR cidrmatch("::1/128",src) OR cidrmatch("fc00::/7",src) OR cidrmatch("fe80::/10",src) OR cidrmatch("ff00::/8",src))
 | eval ua=lower(http_user_agent), family=case(like(ua,"boto3%") OR like(ua,"aws-cli%"),"aws", like(ua,"python%"),"python", like(ua,"curl%"),"curl", like(ua,"norma%"),"norma", like(ua,"mozilla/5.0%"),"browser")
 | stats sum(count) AS requests dc(family) AS families values(http_user_agent) AS user_agents by src, _time
 | where families >= 3 AND requests >= 20
@@ -201,7 +201,7 @@ An agent loop works through its toolbox as the task demands, so one source addre
 _Im_WebSession(starttime=ago(7d))
 | where isnotempty(SrcIpAddr)
 | where iff(SrcIpAddr contains ":", not(ipv6_is_in_any_range(SrcIpAddr, "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")),
-    not(ipv4_is_in_any_range(SrcIpAddr, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4")))
+    not(ipv4_is_in_any_range(SrcIpAddr, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4", "255.255.255.255/32")))
 | extend ua = tolower(HttpUserAgent)
 | extend Family = case(ua startswith "boto3" or ua startswith "aws-cli", "aws",
     ua startswith "python", "python", ua startswith "curl", "curl",
@@ -211,7 +211,41 @@ _Im_WebSession(starttime=ago(7d))
     by SrcIpAddr, bin(TimeGenerated, 1m)
 | where Families >= 3 and Requests >= 20
 ```
-The KQL side tests IPv6 sources against IPv6 ranges: `ipv4_is_in_any_range` returns null for an IPv6 string, and `where not(null)` would drop every IPv6 source without a word. The SPL `cidrmatch` list is IPv4 only; add `cidrmatch("fc00::/7",src)` and the other IPv6 ranges where the proxy logs IPv6 sources.
+Both sides exclude the same thirteen ranges as Elastic's query. The KQL side tests IPv6 sources against IPv6 ranges: `ipv4_is_in_any_range` returns null for an IPv6 string, and `where not(null)` would drop every IPv6 source without a word.
+
+### One external address reaching several non-web services (T1133 / T1046)
+
+Web logs do not see remote-login, file-transfer, database or VPN traffic, and an agent loop works through every service it finds. Source: Amazon Threat Intelligence (2026-11-20), whose agents "tested more than 30,000 credential combinations against the server's remote login (SSH), and, on other systems across the university network, an admin dashboard, a network storage device, a VPN server, and the university's campus portal", and spent about 16 hours on an open Redis server. The starter lists each public address the firewall *allowed* to three or more such services in a week (a refused probe is background noise; an allowed one reached a service), and any address that reached Citrix ICA (1494) or its session-reliability port (2598) whatever its count, because a gateway-published deployment carries ICA inside TLS on 443, so those ports answering from outside means they are exposed. Services are read from ports by convention (FTP 20/21, FTPS 990, SSH/SFTP 22, Telnet 23, SMB 139/445, NFS 2049, RDP 3389, VNC 5900, WinRM 5985/5986, SQL Server 1433, Oracle 1521, MySQL 3306, PostgreSQL 5432, Redis 6379, Elasticsearch 9200, MongoDB 27017, IPsec 500/4500, OpenVPN 1194, PPTP 1723): compare the list with what you actually run. Schema dependency: CIM `Network_Traffic.All_Traffic` (`src`, `dest`, `dest_port`, `action`); ASIM `_Im_NetworkSession` (`SrcIpAddr`, `DstIpAddr`, `DstPortNumber`, `DvcAction`). A firewall that records no action is left out by both. Source ranges are the thirteen the client-family starter excludes.
+
+```spl
+| tstats summariesonly=true count from datamodel=Network_Traffic.All_Traffic
+  where All_Traffic.action="allowed" All_Traffic.dest_port IN (20, 21, 990, 22, 23, 139, 445, 2049, 3389, 5900, 1494, 2598, 5985, 5986, 1433, 1521, 3306, 5432, 6379, 9200, 27017, 500, 4500, 1194, 1723)
+  by All_Traffic.src, All_Traffic.dest, All_Traffic.dest_port
+| rename All_Traffic.* AS *
+| where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("0.0.0.0/8",src) OR cidrmatch("224.0.0.0/4",src) OR cidrmatch("255.255.255.255/32",src) OR cidrmatch("::1/128",src) OR cidrmatch("fc00::/7",src) OR cidrmatch("fe80::/10",src) OR cidrmatch("ff00::/8",src))
+| eval service=case(dest_port=20 OR dest_port=21,"ftp", dest_port=990,"ftps", dest_port=22,"ssh", dest_port=23,"telnet", dest_port=139 OR dest_port=445,"smb", dest_port=2049,"nfs", dest_port=3389,"rdp", dest_port=5900,"vnc", dest_port=1494,"citrix-ica", dest_port=2598,"citrix-cgp", dest_port=5985 OR dest_port=5986,"winrm", dest_port=1433,"mssql", dest_port=1521,"oracle", dest_port=3306,"mysql", dest_port=5432,"postgresql", dest_port=6379,"redis", dest_port=9200,"elasticsearch", dest_port=27017,"mongodb", dest_port=500 OR dest_port=4500,"ipsec", dest_port=1194,"openvpn", dest_port=1723,"pptp")
+| where isnotnull(service)
+| stats sum(count) AS sessions dc(service) AS services values(service) AS service_list dc(dest) AS hosts by src
+| where services >= 3 OR isnotnull(mvfind(service_list, "^citrix-"))
+```
+```kql
+_Im_NetworkSession(starttime=ago(7d))
+| where DvcAction == "Allow" and isnotempty(SrcIpAddr)
+| where iff(SrcIpAddr contains ":", not(ipv6_is_in_any_range(SrcIpAddr, "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")),
+    not(ipv4_is_in_any_range(SrcIpAddr, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8", "224.0.0.0/4", "255.255.255.255/32")))
+| extend Port = toint(DstPortNumber)
+| extend Service = case(Port == 20 or Port == 21, "ftp", Port == 990, "ftps", Port == 22, "ssh", Port == 23, "telnet",
+    Port == 139 or Port == 445, "smb", Port == 2049, "nfs", Port == 3389, "rdp", Port == 5900, "vnc",
+    Port == 1494, "citrix-ica", Port == 2598, "citrix-cgp", Port == 5985 or Port == 5986, "winrm",
+    Port == 1433, "mssql", Port == 1521, "oracle", Port == 3306, "mysql", Port == 5432, "postgresql",
+    Port == 6379, "redis", Port == 9200, "elasticsearch", Port == 27017, "mongodb",
+    Port == 500 or Port == 4500, "ipsec", Port == 1194, "openvpn", Port == 1723, "pptp", "")
+| where Service != ""
+| summarize Sessions = count(), Services = dcount(Service), ServiceList = make_set(Service), Hosts = dcount(DstIpAddr)
+    by SrcIpAddr
+| where Services >= 3 or set_has_element(ServiceList, "citrix-ica") or set_has_element(ServiceList, "citrix-cgp")
+```
+What a firewall cannot show is whether a login worked. Pair a hit with the authentication log of each service it reached: a success after a run of failures from the same public address is the follow-up question.
 
 ## Coverage check / discovery starters (pair one with every query)
 
