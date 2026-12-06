@@ -113,6 +113,7 @@ Format: `name — domain — what it provides [MUST | SHOULD]`. `[MUST]` marks p
 - Volexity — volexity.com — APT and memory-forensics research [SHOULD]
 - Elastic Security Labs — elastic.co/security-labs — malware and intrusion research with published detection and hunting logic (EQL/ES|QL) [SHOULD]
 - Wiz Research — wiz.io/blog — cloud intrusion research; cloud-control-plane and agentic-AI attack tradecraft [SHOULD]
+- Amazon Threat Intelligence — aws.amazon.com/blogs/security — investigations drawn from AWS's global honeypots and network traffic analysis; AI-agent intrusion operations against exposed services [SHOULD]
 
 ### Tier 3: Search Engines & Aggregators
 - GreyNoise — greynoise.io — mass-exploitation telemetry [MUST]
