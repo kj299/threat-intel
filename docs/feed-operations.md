@@ -83,6 +83,28 @@ proves delivery, not report correctness. The old corpus-based staleness workflow
 remains manual.
 
 
+## GitHub Actions metadata recovery for source artifacts
+
+For a validated daily source artifact, use the GitHub REST run and jobs
+resources for the same run ID:
+
+- `GET /repos/{owner}/{repo}/actions/runs/{run_id}`
+- `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs`
+- `GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`
+
+A job-list connector can report the correct job name, run association, and
+successful conclusion but omit `jobs[].started_at`. A reduced run object can
+also omit `html_url`. This is incomplete metadata, not evidence that source
+collection failed. If a wrapper strips those fields, fetch the corresponding
+raw REST response through the same authorized connection (or the approved
+read-only GitHub API client), then pass the full records to
+`scripts/consume_threatfox.py`. Do not substitute the workflow start or payload
+time for the actual named job start, synthesize a run URL, or relax the
+freshness and artifact-association checks. If authoritative fields remain
+unavailable, log the retrieval gap, mark the source unverified and continue
+the report. Keep connector credentials and signed artifact URLs out of logs
+and reports.
+
 ## CISA KEV access recovery
 
 CISA KEV is public: no CISA API key or login is needed. An NVD API key is for a
