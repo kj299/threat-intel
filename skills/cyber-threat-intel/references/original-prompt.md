@@ -114,6 +114,7 @@ Format: `name — domain — what it provides [MUST | SHOULD]`. `[MUST]` marks p
 - Elastic Security Labs — elastic.co/security-labs — malware and intrusion research with published detection and hunting logic (EQL/ES|QL) [SHOULD]
 - Wiz Research — wiz.io/blog — cloud intrusion research; cloud-control-plane and agentic-AI attack tradecraft [SHOULD]
 - Amazon Threat Intelligence — aws.amazon.com/blogs/security — investigations drawn from AWS's global honeypots and network traffic analysis; AI-agent intrusion operations against exposed services [SHOULD]
+- Arctic Wolf Labs — arcticwolf.com/resources/blog — adversary research from the intrusions and network activity it observes; agentic penetration-testing frameworks in confirmed intrusions, with the user agents, file names and markers it reports for them [SHOULD]
 
 ### Tier 3: Search Engines & Aggregators
 - GreyNoise — greynoise.io — mass-exploitation telemetry [MUST]
