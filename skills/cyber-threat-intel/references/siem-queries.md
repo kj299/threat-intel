@@ -146,6 +146,77 @@ DeviceRegistryEvents
 | project TimeGenerated, DeviceName, RegistryKey, RegistryValueName, RegistryValueData
 ```
 
+### Registry autostart keys beyond Run (T1547 / T1546 / T1037.001)
+
+The starter above reads the Run keys. Windows loads or runs code from other keys at boot, at logon and when a program starts or exits, and a registry event records the write whichever program made it: `reg add`, a PowerShell `Set-ItemProperty`, or an API call. Source: MITRE ATT&CK, whose technique pages name each key read here -- Winlogon `Notify` (T1547.004), Active Setup `StubPath` (T1547.014), a print monitor's `Driver` (T1547.010), a time provider's `DllName` (T1547.003), LSA `Security Packages` (T1547.005) and `Notification Packages` (T1556.002), netsh helpers (T1546.007), `SilentProcessExit` (T1546.012), `AppInit_DLLs` (T1546.010), `SCRNSAVE.exe` (T1546.002), `UserInitMprLogonScript` (T1037.001), `BootExecute` (T1547.001) and a service's `ServiceDll` (T1543.003). Two limits of that sourcing: the T1546.012 page names the `SilentProcessExit` key and not its `MonitorProcess` value, and the T1543.003 page names `ServiceDll` in a procedure example, not in its description. The list was checked on 2026-12-10 against the source of CyberStrike (`github.com/CyberStrikeus/CyberStrike`), an open-source offensive agent whose Windows persistence module writes every one of them, with `reg add` in one mode and `Set-ItemProperty` in its default one; that project is a different code base from the CyberStrikeAI named under the application-runtime starter below. Schema dependency: CIM `Endpoint.Registry` (`registry_path`, `registry_value_name`); Defender XDR `DeviceRegistryEvents` (`RegistryKey`, `RegistryValueName`, `ActionType`). Installers, print drivers, security products and Group Policy write several of these keys too, so read a hit by the process that made it before calling it persistence.
+
+```spl
+| tstats summariesonly=true count from datamodel=Endpoint.Registry
+  where (Registry.registry_path="*\\Winlogon\\Notify\\*" OR Registry.registry_path="*\\Microsoft\\NetSh*"
+    OR (Registry.registry_path="*\\Active Setup\\Installed Components\\*" Registry.registry_value_name="StubPath")
+    OR (Registry.registry_path="*\\Control\\Print\\Monitors\\*" Registry.registry_value_name="Driver")
+    OR (Registry.registry_path="*\\W32Time\\TimeProviders\\*" Registry.registry_value_name="DllName")
+    OR (Registry.registry_path="*\\Control\\Lsa*" Registry.registry_value_name IN ("Security Packages", "Notification Packages"))
+    OR (Registry.registry_path="*\\SilentProcessExit\\*" Registry.registry_value_name="MonitorProcess")
+    OR (Registry.registry_path="*\\Windows NT\\CurrentVersion\\Windows*" Registry.registry_value_name="AppInit_DLLs")
+    OR (Registry.registry_path="*\\Control Panel\\Desktop*" Registry.registry_value_name="SCRNSAVE.EXE")
+    OR (Registry.registry_path="*\\Environment*" Registry.registry_value_name="UserInitMprLogonScript")
+    OR (Registry.registry_path="*\\Control\\Session Manager*" Registry.registry_value_name="BootExecute")
+    OR (Registry.registry_path="*\\Services\\*\\Parameters*" Registry.registry_value_name="ServiceDll"))
+  by Registry.dest, Registry.user, Registry.process_name, Registry.registry_path, Registry.registry_value_name
+| rename Registry.* AS *
+```
+```kql
+DeviceRegistryEvents
+| where TimeGenerated > ago(7d)
+| where ActionType in ("RegistryValueSet", "RegistryKeyCreated")
+| extend Key = tolower(RegistryKey), Value = tolower(RegistryValueName)
+| extend Autostart = case(
+    Key contains @"\winlogon\notify", "winlogon-notify",
+    Key endswith @"\software\microsoft\netsh", "netsh-helper",
+    Key contains @"\active setup\installed components" and Value == "stubpath", "active-setup",
+    Key contains @"\control\print\monitors" and Value == "driver", "print-monitor",
+    Key contains @"\w32time\timeproviders" and Value == "dllname", "time-provider",
+    Key endswith @"\control\lsa" and Value == "security packages", "security-package",
+    Key endswith @"\control\lsa" and Value == "notification packages", "password-filter",
+    Key contains @"\silentprocessexit" and Value == "monitorprocess", "silent-process-exit",
+    Key endswith @"\windows nt\currentversion\windows" and Value == "appinit_dlls", "appinit-dll",
+    Key endswith @"\control panel\desktop" and Value == "scrnsave.exe", "screensaver",
+    Key endswith @"\environment" and Key !contains "session manager" and Value == "userinitmprlogonscript", "logon-script",
+    Key endswith @"\control\session manager" and Value == "bootexecute", "boot-execute",
+    Key contains @"\services" and Key endswith @"\parameters" and Value == "servicedll", "service-dll",
+    "")
+| where isnotempty(Autostart)
+| project TimeGenerated, DeviceName, Autostart, RegistryKey, RegistryValueName, RegistryValueData,
+    InitiatingProcessFileName, InitiatingProcessCommandLine
+```
+A command-line hunt for `reg add` sees none of this when the write is made from PowerShell or from a script passed as `-EncodedCommand`; the registry event does. The Splunk side matches paths and value names as written and has not been run against an add-on that logs them in another letter case: confirm with the coverage check before relying on a zero.
+
+### Linux boot, login and loader files written (T1037.004 / T1546.017 / T1574.006)
+
+The Linux counterpart, by the file written and not by the command that wrote it. Source: MITRE ATT&CK for `rc.local` and init scripts (T1037.004), udev rules that carry `RUN+=` (T1546.017) and `/etc/ld.so.preload` (T1574.006, where the page names that file in a procedure example); the xinetd, login-message, SSH login script and apt hook paths are what the same offensive agent's Linux persistence module writes (`linuxhook/persistence.ts`, read 2026-12-10) and are listed on that evidence alone. Schema dependency: CIM `Endpoint.Filesystem` (`file_path`, `action`, `process_name`); Defender XDR `DeviceFileEvents` (`FolderPath`, `ActionType`, `InitiatingProcessFileName`). Package managers and configuration management write every one of these directories, so the starter keeps the writing process in its output and leaves the exclusion to the reader: baseline which processes write there on your hosts first. A file event does not carry content, so a udev rule that only sets a device's mode and one that runs a command look the same here.
+
+```spl
+| tstats summariesonly=true count from datamodel=Endpoint.Filesystem
+  where Filesystem.action IN ("created", "modified")
+    (Filesystem.file_path="/etc/rc.local" OR Filesystem.file_path="/etc/init.d/*" OR Filesystem.file_path="/etc/xinetd.d/*"
+    OR Filesystem.file_path="/etc/update-motd.d/*" OR Filesystem.file_path="/etc/ssh/sshrc" OR Filesystem.file_path="/etc/ld.so.preload"
+    OR Filesystem.file_path="/etc/udev/rules.d/*" OR Filesystem.file_path="/etc/apt/apt.conf.d/*")
+  by Filesystem.dest, Filesystem.user, Filesystem.process_name, Filesystem.file_path, Filesystem.action
+| rename Filesystem.* AS *
+```
+```kql
+DeviceFileEvents
+| where TimeGenerated > ago(7d)
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| where FolderPath in ("/etc/rc.local", "/etc/ssh/sshrc", "/etc/ld.so.preload")
+    or FolderPath startswith "/etc/init.d/" or FolderPath startswith "/etc/xinetd.d/"
+    or FolderPath startswith "/etc/update-motd.d/" or FolderPath startswith "/etc/udev/rules.d/"
+    or FolderPath startswith "/etc/apt/apt.conf.d/"
+| summarize Events = count(), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+    by DeviceName, FolderPath, ActionType, InitiatingProcessFileName, InitiatingProcessCommandLine
+```
+
 ### Named-pipe / WMI persistence (T1021.002 / T1047)
 
 Sysmon-specific (no CIM root dataset), so this one carries a raw-sourcetype placeholder — pair it with the discovery query.
