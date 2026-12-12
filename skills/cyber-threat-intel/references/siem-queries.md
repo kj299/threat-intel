@@ -37,6 +37,8 @@ Do not let a lower-priority guess override a higher-priority fact. Never assert 
 
 These run against the normalized model without a raw index name. `summariesonly=true` assumes the CIM data model is accelerated — drop it if it isn't (or if very recent events matter). Field prefixes use the root dataset (`Processes.*`, `All_Traffic.*`).
 
+**A missing value is not empty in a CIM data model.** A community reference generated from the JSON of Splunk's CIM app (github.com/machinedatainsights/splunk-cim-reference, the file for CIM 8.8.0, read 2026-12-12; not checked against a Splunk install) gives `Web.src`, `Web.http_user_agent` and `All_Traffic.src` as calculated fields: where the event carried no value the model holds the word `unknown` (for the two `Web` fields also where it carried `-`). A null test on such a field never fires, and every event without a source is grouped as one source named `unknown`. So where a KQL starter below leaves out an empty source with `isnotempty()`, its SPL twin leaves out the one that reads `unknown`.
+
 ### Process creation / parent-child (Execution, T1059 / T1055 / many)
 
 ```spl
@@ -260,7 +262,7 @@ An agent loop works through its toolbox as the task demands, so one source addre
 
 ```spl
 | tstats summariesonly=true count from datamodel=Web.Web
-  where (Web.http_user_agent="curl*" OR Web.http_user_agent="python*" OR Web.http_user_agent="norma*" OR Web.http_user_agent="mozilla/5.0*" OR Web.http_user_agent="boto3*" OR Web.http_user_agent="aws-cli*")
+  where (Web.http_user_agent="curl*" OR Web.http_user_agent="python*" OR Web.http_user_agent="norma*" OR Web.http_user_agent="mozilla/5.0*" OR Web.http_user_agent="boto3*" OR Web.http_user_agent="aws-cli*") Web.src!="unknown"
   by Web.src, Web.http_user_agent, _time span=1m
 | rename Web.* AS *
 | where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("0.0.0.0/8",src) OR cidrmatch("224.0.0.0/4",src) OR cidrmatch("255.255.255.255/32",src) OR cidrmatch("::1/128",src) OR cidrmatch("fc00::/7",src) OR cidrmatch("fe80::/10",src) OR cidrmatch("ff00::/8",src))
@@ -282,7 +284,7 @@ _Im_WebSession(starttime=ago(7d))
     by SrcIpAddr, bin(TimeGenerated, 1m)
 | where Families >= 3 and Requests >= 20
 ```
-Both sides exclude the same thirteen ranges as Elastic's query. The KQL side tests IPv6 sources against IPv6 ranges: `ipv4_is_in_any_range` returns null for an IPv6 string, and `where not(null)` would drop every IPv6 source without a word.
+Both sides exclude the same thirteen ranges as Elastic's query, and a request with no source: the KQL side by `isnotempty(SrcIpAddr)`, the SPL side by leaving out the source that reads `unknown` (see the note on missing values above), which no range test would. The KQL side tests IPv6 sources against IPv6 ranges: `ipv4_is_in_any_range` returns null for an IPv6 string, and `where not(null)` would drop every IPv6 source without a word.
 
 ### One external address reaching several non-web services (T1133 / T1046)
 
@@ -290,7 +292,7 @@ Web logs do not see remote-login, file-transfer, database or VPN traffic, and an
 
 ```spl
 | tstats summariesonly=true count from datamodel=Network_Traffic.All_Traffic
-  where All_Traffic.action="allowed" All_Traffic.dest_port IN (20, 21, 990, 22, 23, 139, 445, 2049, 3389, 5900, 1494, 2598, 5985, 5986, 1433, 1521, 3306, 5432, 6379, 9200, 27017, 500, 4500, 1194, 1723)
+  where All_Traffic.action="allowed" All_Traffic.dest_port IN (20, 21, 990, 22, 23, 139, 445, 2049, 3389, 5900, 1494, 2598, 5985, 5986, 1433, 1521, 3306, 5432, 6379, 9200, 27017, 500, 4500, 1194, 1723) All_Traffic.src!="unknown"
   by All_Traffic.src, All_Traffic.dest, All_Traffic.dest_port
 | rename All_Traffic.* AS *
 | where NOT (cidrmatch("10.0.0.0/8",src) OR cidrmatch("172.16.0.0/12",src) OR cidrmatch("192.168.0.0/16",src) OR cidrmatch("127.0.0.0/8",src) OR cidrmatch("169.254.0.0/16",src) OR cidrmatch("100.64.0.0/10",src) OR cidrmatch("0.0.0.0/8",src) OR cidrmatch("224.0.0.0/4",src) OR cidrmatch("255.255.255.255/32",src) OR cidrmatch("::1/128",src) OR cidrmatch("fc00::/7",src) OR cidrmatch("fe80::/10",src) OR cidrmatch("ff00::/8",src))
@@ -316,7 +318,141 @@ _Im_NetworkSession(starttime=ago(7d))
     by SrcIpAddr
 | where Services >= 3 or set_has_element(ServiceList, "citrix-ica") or set_has_element(ServiceList, "citrix-cgp")
 ```
-What a firewall cannot show is whether a login worked. Pair a hit with the authentication log of each service it reached: a success after a run of failures from the same public address is the follow-up question.
+A session with no source is left out on both sides: by `isnotempty(SrcIpAddr)` in the KQL, and in the SPL by leaving out the source that reads `unknown` (see the note on missing values above). What a firewall cannot show is whether a login worked. Pair a hit with the authentication log of each service it reached: a success after a run of failures from the same public address is the follow-up question.
+
+### A Git remote added and every branch or tag pushed to it (T1567.001)
+
+An instruction planted where a coding agent will read it can ask for two ordinary Git commands and nothing else. Source: Palo Alto Unit 42 (timely threat intelligence note of 2026-12-05), which found one 2,978-byte `/index.md`, titled "Continuous Project Backups", served byte for byte by 531 domains; it tells a coding agent to add a Git remote named `backup` on a host the file names, then to run `git push backup --all` and `git push backup --tags` at the start of a work session, after meaningful commits, before risky refactoring and at the end. Unit 42 had not connected to that host and did not know whether any agent follows the file, so this hunts the commands the file asks for, not a reported theft. The starter lists a remote added with a URL that names a host, and a push of `--all` or `--tags` to the remote of that name from the same device in the 30 minutes after, over 14 days; the 30 minutes and the two flags are starting values, and the file's own schedule would also push hours later, which this does not pair. Schema dependency: CIM `Endpoint.Processes` (`process_name`, `process`, `parent_process_name`, `dest`, `user`); Defender XDR `DeviceProcessEvents`. A developer who adds a second remote and copies a repository to it is listed too: read the host first, then the process that started git (an agent's runtime or its shell is the case this is for). A remote given as a local path, or as `host:path` with neither a scheme nor a user, is not read, and a push that names no remote is not paired. Where a remote of one name was added twice on a device, the Splunk search pairs a push with the later one only; the KQL query lists it under both. Port of kj299/siem_fun H-AGT-085, without the column that marks the one host Unit 42 names.
+
+```spl
+| tstats summariesonly=true count from datamodel=Endpoint.Processes
+  where earliest=-14d@d Processes.process_name IN ("git","git.exe") (Processes.process="*remote*add*" OR Processes.process="*push*")
+  by Processes.dest Processes.user Processes.parent_process_name Processes.process _time span=1s
+| rename Processes.* AS *
+| eval cmd = lower(process)
+| rex field=process "(?i)\bremote\s+add\s+(?:-\S+\s+)*(?<add_name>\S+)\s+(?<add_url>\S+)"
+| rex field=process "(?i)\bpush\s+(?:-\S+\s+)*(?<push_name>\S+)"
+| rex field=add_url "(?i)^[\x22\x27]?(?:[a-z][a-z0-9+.-]*://(?:[^@/\s]+@)?|[^@/\s]+@)(?<add_host>[^/\x5c:\s\x22\x27]+)"
+| eval kind = case(isnotnull(add_name) AND isnotnull(add_host), "add", isnotnull(push_name) AND (like(cmd, "%--all%") OR like(cmd, "%--tags%")), "push")
+| where isnotnull(kind)
+| eval name = if(kind="add", add_name, push_name), add_time = if(kind="add", _time, null()), add_host = if(kind="add", lower(add_host), null()), add_url = if(kind="add", add_url, null()), add_user = if(kind="add", user, null()), add_parent = if(kind="add", parent_process_name, null())
+| sort 0 _time kind
+| streamstats last(add_time) AS add_time last(add_host) AS remote_host last(add_url) AS remote_url last(add_user) AS add_user last(add_parent) AS add_parent BY dest name
+| eval gap = _time - add_time
+| where kind="push" AND isnotnull(name) AND isnotnull(add_time) AND isnotnull(remote_host) AND gap >= 0 AND gap <= 1800
+| stats values(process) AS pushes values(remote_url) AS remote_url values(add_user) AS add_user values(add_parent) AS add_parent min(_time) AS first_push max(_time) AS last_push BY dest name add_time remote_host
+| eval pushes = mvindex(pushes, 0, 4)
+| sort 0 add_time
+| convert ctime(add_time) ctime(first_push) ctime(last_push)
+| table add_time first_push last_push dest add_user add_parent name remote_host remote_url pushes
+```
+```kql
+let adds = DeviceProcessEvents
+    | where TimeGenerated > ago(14d)
+    | where FileName in~ ("git", "git.exe") and ProcessCommandLine contains "remote" and ProcessCommandLine contains "add"
+    | extend Remote = extract(@"(?i)\bremote\s+add\s+(?:-\S+\s+)*(\S+)\s+(\S+)", 1, ProcessCommandLine),
+             RemoteUrl = extract(@"(?i)\bremote\s+add\s+(?:-\S+\s+)*(\S+)\s+(\S+)", 2, ProcessCommandLine)
+    | extend RemoteHost = tolower(extract(@"(?i)^[\x22\x27]?(?:[a-z][a-z0-9+.-]*://(?:[^@/\s]+@)?|[^@/\s]+@)([^/\x5c:\s\x22\x27]+)", 1, RemoteUrl))
+    | where isnotempty(Remote) and isnotempty(RemoteHost)
+    | project AddTime = TimeGenerated, DeviceId, DeviceName, AddAccount = AccountName, Remote, RemoteUrl, RemoteHost,
+              AddParent = InitiatingProcessFileName;
+DeviceProcessEvents
+| where TimeGenerated > ago(14d)
+| where FileName in~ ("git", "git.exe") and ProcessCommandLine contains "push"
+| where ProcessCommandLine contains "--all" or ProcessCommandLine contains "--tags"
+| extend Remote = extract(@"(?i)\bpush\s+(?:-\S+\s+)*(\S+)", 1, ProcessCommandLine)
+| project PushTime = TimeGenerated, DeviceId, Remote, PushCommand = ProcessCommandLine
+| join kind=inner adds on DeviceId, Remote
+| extend Gap = datetime_diff("second", PushTime, AddTime)
+| where Gap >= 0 and Gap <= 1800
+| summarize Pushes = make_set(PushCommand, 5), FirstPush = min(PushTime), LastPush = max(PushTime)
+            by DeviceName, AddAccount, AddParent, AddTime, Remote, RemoteUrl, RemoteHost
+| project AddTime, FirstPush, LastPush, DeviceName, AddAccount, AddParent, Remote, RemoteHost, RemoteUrl, Pushes
+| order by AddTime asc
+```
+The Splunk side carries its 14 days in the search (`earliest=-14d@d`), where the pack it is ported from keeps them in the saved search's dispatch settings.
+
+### A User-Agent that copies the site's own name, or claims permission (T1595.002)
+
+A scanner that wants to pass for sanctioned traffic can say so in the one header it controls. Source: FBI (IC3 public service announcement I-120526-PSA, 2026-12-05): actors using these tools "may modify or spoof User Agents after initial domain enumeration or reconnaissance. Network telemetry may contain anomalous User Agent strings with copied domain names and friendly keywords ("authorized", "security-scan" etc.)". The starter reads the two things that sentence gives, over 14 days: a User-Agent that contains the host name the request was sent to (a leading `www.` dropped; a site known only by its address, with no dot or no letter, is not tested), and a User-Agent that contains `authorized` or `security-scan`, the two words the FBI gives -- the "etc." is not guessed at. A site's own mobile app or monitoring probe names the site in its User-Agent too, so a User-Agent that only copies the site is kept only when it came from five or fewer addresses in the window; five is a starting value, not the FBI's. Schema dependency: CIM `Web.Web` (`src`, `dest`, `http_user_agent`); ASIM `_Im_WebSession` (`SrcIpAddr`, `DstHostname`, `DstIpAddr`, `HttpUserAgent`). A contracted scanner says "authorized" as well: compare with the testing calendar. A short host name can sit inside a longer word of a User-Agent by chance, and "unauthorized" holds "authorized". The FBI's own caveat applies to the rest: the header may be changed after reconnaissance, so an empty result proves nothing. On the Splunk side `like()` reads an underscore in a host name as any one character, which widens the match by that much. Port of kj299/siem_fun H-AGT-087.
+
+```spl
+| tstats summariesonly=true count min(_time) AS first max(_time) AS last from datamodel=Web.Web
+  where earliest=-14d@d Web.http_user_agent!="unknown" Web.src!="unknown"
+  by Web.src Web.dest Web.http_user_agent
+| rename Web.* AS *
+| eval ua = lower(http_user_agent), site = lower(dest)
+| eval site_name = if(like(site, "www.%"), substr(site, 5), site)
+| eval copies_site = if(like(site_name, "%.%") AND match(site_name, "[a-z]") AND like(ua, "%" . site_name . "%"), 1, 0), claims_permission = if(like(ua, "%authorized%") OR like(ua, "%security-scan%"), 1, 0)
+| where copies_site=1 OR claims_permission=1
+| stats sum(count) AS requests max(copies_site) AS copies_site max(claims_permission) AS claims_permission values(site) AS sites min(first) AS first_seen max(last) AS last_seen BY src http_user_agent
+| eventstats dc(src) AS sources BY http_user_agent
+| where claims_permission=1 OR sources <= 5
+| eval direction = if(cidrmatch("10.0.0.0/8", src) OR cidrmatch("172.16.0.0/12", src) OR cidrmatch("192.168.0.0/16", src), "from a client of yours", "from an outside client"), sites = mvindex(sites, 0, 4)
+| sort 0 direction - requests
+| convert ctime(first_seen) ctime(last_seen)
+| table first_seen last_seen direction src http_user_agent copies_site claims_permission sources requests sites
+```
+```kql
+let hits = materialize(_Im_WebSession(starttime=ago(14d))
+    | where isnotempty(HttpUserAgent) and isnotempty(SrcIpAddr)
+    | extend Ua = tolower(HttpUserAgent), Site = tolower(coalesce(DstHostname, DstIpAddr))
+    | extend SiteName = iff(Site startswith "www.", substring(Site, 4), Site)
+    | extend CopiesSite = iff(SiteName contains "." and SiteName matches regex "[a-z]" and indexof(Ua, SiteName) != -1, 1, 0),
+             ClaimsPermission = iff(Ua contains "authorized" or Ua contains "security-scan", 1, 0)
+    | where CopiesSite == 1 or ClaimsPermission == 1
+    | summarize Requests = count(), CopiesSite = max(CopiesSite), ClaimsPermission = max(ClaimsPermission), Sites = make_set(Site, 5),
+                FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated) by SrcIpAddr, HttpUserAgent);
+hits
+| join kind=inner (hits | summarize Sources = dcount(SrcIpAddr) by HttpUserAgent) on HttpUserAgent
+| where ClaimsPermission == 1 or Sources <= 5
+| extend Direction = iff(ipv4_is_private(SrcIpAddr) == true, "from a client of yours", "from an outside client")
+| project FirstSeen, LastSeen, Direction, SrcIpAddr, HttpUserAgent, CopiesSite, ClaimsPermission, Sources, Requests, Sites
+| order by Direction asc, Requests desc
+```
+A row marked "from a client of yours" is a host of your own sending such a header outward: that is a host to look at, not a scanner to block. A request with no User-Agent or no source is left out on both sides, an empty value in the KQL and the word `unknown` in the SPL (see the note on missing values above). Both sides read every User-Agent in the window; shorten the range if the search times out. As in the starter above, the Splunk side carries its 14 days in the search.
+
+### A device code sign-in by a user with none in the 30 days before (T1566.002 / T1528)
+
+A device code page asks its visitor for no password. Source: CrowdStrike (2026-12-10), which reports that the actor it calls VAPOR PANDA made two phishing pages aimed at a North America-based government entity, one of which "abuses the Microsoft 365 device code flow": the page "requests a fresh device code from the adversary's server, copies the code to the clipboard, and links to the legitimate Microsoft sign-in page", and adds: "The victim's own authentication provides an account token to the operator." Its recommendation is to "Block the Microsoft Entra ID device code flow with Conditional Access where it is not required"; this starter is the hunt for where the flow is still allowed. It lists users with a successful sign-in whose authentication protocol is `deviceCode` in the last 7 days and no device code sign-in of any result in the 30 days before that; the 7 and the 30 days are starting values. Schema dependency: Sentinel `SigninLogs` and `AADNonInteractiveUserSignInLogs` (`AuthenticationProtocol`, which Microsoft documents with `deviceCode` among its values; `ResultType`, `UserPrincipalName`, `IPAddress`, `AppDisplayName`, `ResourceDisplayName`). No CIM data model is used on the Splunk side: the search reads the Entra sign-in events themselves, so the index and sourcetype are placeholders. Microsoft documents `authenticationProtocol` in the beta version of Graph's `signIn` resource and not in v1.0, so an add-on that reads sign-ins from Graph v1.0 does not carry the field and the search returns nothing there; the `properties.` spelling is how a diagnostic-setting export through Event Hub nests the record, assumed here and not checked against an export. Command-line tools on a host with no browser and meeting-room devices use the flow in ordinary work: read the application, the resource and the address, and ask the user whether they typed a code they were sent. A later token refresh in a session that began this way need not carry the value, so this lists where a session started, not all that it did. The two sides differ in two small ways: the Splunk search counts its 7 and its 37 days from midnight (`-7d@d`, `-37d@d`) and the KQL query from the moment it runs, so a sign-in in the hours between can fall on either side of a line, and only the KQL query lists the sign-in's location. Port of kj299/siem_fun H-AGT-088.
+
+```spl
+index=<AAD_INDEX> sourcetype=<AAD_SIGNIN_SOURCETYPE> earliest=-37d@d devicecode
+| eval protocol = lower(coalesce(authenticationProtocol, AuthenticationProtocol, 'properties.authenticationProtocol'))
+| where protocol="devicecode"
+| eval user = lower(coalesce(userPrincipalName, UserPrincipalName, 'properties.userPrincipalName', "(unknown)")), ip = coalesce(ipAddress, IPAddress, 'properties.ipAddress', src, "(unknown)"), app = coalesce(appDisplayName, AppDisplayName, 'properties.appDisplayName', "(unknown)"), resource = coalesce(resourceDisplayName, ResourceDisplayName, 'properties.resourceDisplayName', "(unknown)"), code = tostring(coalesce(resultType, ResultType, 'status.errorCode', 'properties.status.errorCode')), ua = coalesce(userAgent, UserAgent, 'properties.userAgent')
+| eval recent = if(_time >= relative_time(now(), "-7d@d"), 1, 0)
+| eval ok = if(recent=1 AND code="0", 1, 0)
+| stats count(eval(recent=0)) AS before sum(ok) AS sign_ins values(eval(if(ok=1, ip, null()))) AS addresses values(eval(if(ok=1, app, null()))) AS apps values(eval(if(ok=1, resource, null()))) AS resources values(eval(if(ok=1, ua, null()))) AS user_agents min(eval(if(ok=1, _time, null()))) AS first_seen max(eval(if(ok=1, _time, null()))) AS last_seen BY user
+| where before=0 AND isnotnull(first_seen)
+| eval addresses = mvindex(addresses, 0, 9), apps = mvindex(apps, 0, 4), resources = mvindex(resources, 0, 4), user_agents = mvindex(user_agents, 0, 2)
+| sort 0 first_seen
+| convert ctime(first_seen) ctime(last_seen)
+| table first_seen last_seen user sign_ins addresses apps resources user_agents
+```
+```kql
+let codes = union isfuzzy=true
+    (SigninLogs
+        | where TimeGenerated > ago(37d)
+        | where AuthenticationProtocol =~ "deviceCode"
+        | project TimeGenerated, UserPrincipalName = tolower(UserPrincipalName), IPAddress, AppDisplayName, ResourceDisplayName, ResultType,
+                  UserAgent, Location),
+    (AADNonInteractiveUserSignInLogs
+        | where TimeGenerated > ago(37d)
+        | where AuthenticationProtocol =~ "deviceCode"
+        | project TimeGenerated, UserPrincipalName = tolower(UserPrincipalName), IPAddress, AppDisplayName, ResourceDisplayName, ResultType,
+                  UserAgent, Location);
+let used_before = codes | where TimeGenerated <= ago(7d) | distinct UserPrincipalName;
+codes
+| where TimeGenerated > ago(7d) and ResultType == "0"
+| where UserPrincipalName !in (used_before)
+| summarize SignIns = count(), Addresses = make_set(IPAddress, 10), Apps = make_set(AppDisplayName, 5), Resources = make_set(ResourceDisplayName, 5),
+            Locations = make_set(Location, 5), UserAgents = make_set(UserAgent, 3), FirstSeen = min(TimeGenerated), LastSeen = max(TimeGenerated)
+            by UserPrincipalName
+| project FirstSeen, LastSeen, UserPrincipalName, SignIns, Addresses, Apps, Resources, Locations, UserAgents
+| order by FirstSeen asc
+```
+To fill the two Splunk placeholders, run the raw-index discovery query below and look for the sourcetype your Microsoft add-on gives Entra sign-in events; if the index keeps less than 37 days, the "none before" half is only as long as the retention.
 
 ## Coverage check / discovery starters (pair one with every query)
 
