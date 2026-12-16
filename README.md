@@ -396,6 +396,8 @@ tooling such as a SIEM importer or batch-audit tool. Two things matter most:
 
 Full hand-off contract, the `delimited_batch_export` column mapping, and the importer
 limitations that follow from that design: **[docs/index.md](docs/index.md#using-this-skill-from-an-external-consumer)**.
+For standing detections to import alongside a report, the sibling repositories publish a
+portable behavior list: **[docs/index.md](docs/index.md#portable-detections-from-the-sibling-repositories)**.
 
 ---
 

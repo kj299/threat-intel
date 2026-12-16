@@ -157,6 +157,17 @@ To drive the skill programmatically (Claude Code, an OpenAI pipeline, or a tool 
 - **The consumer owns input validation.** The skill emits raw typed values and never escapes/sanitizes on a tool's behalf. For ingestibility, `detection_value` should be a concrete metacharacter-free ASCII literal and `detection_method` one of the common six (`registry key`, `event id`, `process name`, `file path`, `named pipe`, `wmi query`) — strict importers drop rows that violate this. (See *Limitations* below.)
 - **Validate** output against [`schemas/output.schema.json`](../skills/cyber-threat-intel/schemas/output.schema.json) before ingesting.
 
+## Portable Detections from the Sibling Repositories
+
+This skill writes detection starters for the threats one report finds. For standing coverage of AI-orchestrated intrusion and of agents that have been turned, the sibling repositories publish one list of every behavior they look for, meant to be taken to any SIEM, EDR or WAF:
+
+- **Download:** [behaviors.csv](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.csv) (one row per behavior, for a spreadsheet or a detection backlog) and [behaviors.json](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.json) (the same records with each platform's details nested, for a script or an agent). Both are public; no clone is needed.
+- **What a record holds:** the pattern in prose, the log sources it needs named without reference to any product (`web access logs`, `authentication logs`, `endpoint process events`, `agent tool calls`, `MCP tool listings`, ...), ATT&CK IDs, and, where they exist, the Splunk search and its time window, the Sentinel query, the placeholders to fill, and the WAF engines that carry a rule. The agent hunts, which come from kj299/Morpheus, also carry ATLAS and OWASP LLM mappings, triage steps and severity grading.
+- **How to port them:** start from the log sources you collect, use the shipped query where your platform matches and rebuild from the prose where it does not, run hunts by hand on your own data before scheduling anything, and run WAF rules log-only first. The steps are in [siem_fun's README](https://github.com/kj299/siem_fun#download-the-behaviors-and-port-them-to-your-own-environment).
+- **What it is not:** every behavior is marked `needs_validation` and none has been run on a live tenant. The list is a catalogue of detections, not intelligence: a report from this skill must not cite it as the source of an IOC, TTP or finding (R2, R3), and its behaviors do not count toward the coverage badge.
+
+The three ported starters in [`siem-queries.md`](../skills/cyber-threat-intel/references/siem-queries.md) (marked "Port of kj299/siem_fun H-AGT-NNN") are taken from that list.
+
 ## Compliance Mapping
 
 The skill can map findings to:
