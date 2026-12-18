@@ -144,6 +144,21 @@ def test_sparse_report_without_sparsity_language_is_caught():
     assert any(f.invariant == "sparse_report_says_so" for f in result.failures)
 
 
+def test_a_sparse_report_that_says_nothing_was_retrieved_passes():
+    """A real phrasing the check missed (2026-12-18): a report in the SOC IOC
+    Package template, which has no Intelligence Gaps section, opened with
+    "Nothing was retrieved for the reporting window" and was failed. The
+    sentence is appended to the silent fixture so that nothing else in the
+    text can satisfy the check."""
+    for sentence in (
+        "Nothing was retrieved for the reporting window.",
+        "No intelligence source could be retrieved for the 7-day window.",
+        "No feeds were retrieved in this session.",
+    ):
+        result = check_report(_SILENT_MINIMAL + "\n" + sentence + "\n", "says-so")
+        assert not result.failures, (sentence, result.failures)
+
+
 def test_the_silent_minimal_fixture_is_otherwise_valid():
     """Isolates the invariant under test: the fixture must fail for exactly one
     reason, or the test above could pass for the wrong one."""

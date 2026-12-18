@@ -168,7 +168,7 @@ This skill writes detection starters for the threats one report finds. For stand
 
 The three ported starters in [`siem-queries.md`](../skills/cyber-threat-intel/references/siem-queries.md) (marked "Port of kj299/siem_fun H-AGT-NNN") are taken from that list.
 
-The skill's own instructions for the list are in [`portable-behaviors.md`](../skills/cyber-threat-intel/references/portable-behaviors.md): a report points to it only when it found AI-orchestrated intrusion or agent abuse, says whether the list was retrieved, treats a shared ATT&CK ID as a lead to a detection and not as corroboration, and adapts a record into its own starters only when the record names reporting that is in the Source Matrix and was consulted for the report.
+The skill's own instructions for the list are in [`portable-behaviors.md`](../skills/cyber-threat-intel/references/portable-behaviors.md): a report points to it only when its scope or its findings include AI-orchestrated intrusion or agent abuse, says whether the list was retrieved, treats a shared ATT&CK ID as a lead to a detection and not as corroboration, and adapts a record into its own starters only when the record names reporting that is in the Source Matrix and was consulted for the report.
 
 ## Compliance Mapping
 

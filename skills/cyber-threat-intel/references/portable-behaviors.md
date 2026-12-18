@@ -17,7 +17,7 @@ The sibling detection pack kj299/siem_fun publishes every behavior it and kj299/
 | `id`, `kind`, `title` | The behavior's id and kind: `hunt` and `rule` (an attacker's agent seen in web, authentication, endpoint and cloud logs), `morpheus_rule` (the same for an estate running the Morpheus pipeline), `waf_rule`, and `agent_hunt` (an organization's own agent that has been turned, from kj299/Morpheus). |
 | `description` | The pattern in prose: what is counted, over what window, against what threshold. For a hunt or rule it also names the public reporting the behavior rests on. For an agent hunt it is a hypothesis and names no report. |
 | `data_sources` | The log sources the behavior needs, named without reference to any product (`web access logs`, `authentication logs`, `endpoint process events`, `agent tool calls`, ...). |
-| `attack_techniques` | MITRE ATT&CK technique IDs. WAF rules carry none. |
+| `attack_techniques` | MITRE ATT&CK technique IDs. Not every record has one: WAF rules carry none, and some hunts and rules carry none, so select records by `data_sources` as well as by technique ID. |
 | `sentinel_query`, `splunk_search` | The shipped query where one exists, with `<PLACEHOLDERS>` only the deployment knows. |
 | `evidence`, `false_positive_risk` | For a WAF rule, the reporting behind it and what it can catch by mistake. |
 
@@ -25,12 +25,12 @@ Every record is `needs_validation`: none has been run on a live tenant. A thresh
 
 ## When to point to it
 
-Point to the list when the threats found include AI-orchestrated intrusion (agentic attack frameworks, machine-speed enumeration or spraying, MCP abuse) or the abuse of an organization's own agents (prompt injection an agent acted on, poisoned tools, a credential read followed by egress). Do it in two places:
+Point to the list when the requested scope names, or the threats found include, AI-orchestrated intrusion (agentic attack frameworks, machine-speed enumeration or spraying, MCP abuse) or the abuse of an organization's own agents (prompt injection an agent acted on, poisoned tools, a credential read followed by egress). Do it in two places:
 
 - **Detection Rules** — after this report's own starters, one or two sentences naming the list, its two files, and what it adds: standing coverage beyond the reporting window.
 - **Actions Matrix** — where it fits the persona, one row for the detection owner: review the list against the log sources the organization collects.
 
-Do not point to it in a report that found nothing of that kind. A pointer in every report is noise, and it reads as a finding.
+The scope counts as well as the findings because a report that retrieved little for such a scope is the one whose reader most needs standing detections. Do not point to it when neither the scope nor the findings hold anything of that kind. A pointer in every report is noise, and it reads as a finding.
 
 ## Rules
 
@@ -38,7 +38,7 @@ Do not point to it in a report that found nothing of that kind. A pointer in eve
 2. **A record is not a finding.** A behavior in the list says what to look for. It does not show that the activity happened, to this organization or to anyone, in the reporting window or outside it. Do not list a behavior under findings, TTPs observed, or the Threat Dashboard.
 3. **A match on ATT&CK ID is a lead to a detection, not corroboration.** When a TTP in this report shares a technique ID with a record, that record is a candidate detection for the TTP. It does not raise the TTP's confidence, and two records sharing an ID may describe different actors.
 4. **Adapting a record into this report's starters.** Allowed only when all of these hold:
-   - the record's `description` (or `evidence`, for a WAF rule) names public reporting that is a Source Matrix entry, and that reporting was consulted for this report; the starter's `source` is that reporting, never the list;
+   - the record's `description` (or `evidence`, for a WAF rule) names public reporting from a Source Matrix entry, and a report from that publisher describing the behavior was read for this report. The starter's `source` is the report that was read, by publisher and date, never the list. A figure the record attributes to its reporting is carried over only if it was found in what was read;
    - the starter follows [siem-queries.md](siem-queries.md): normalized schema, a paired discovery query, no invented raw dataset, `status: needs_validation`;
    - thresholds are carried as the record gives them and labelled as starting values unless the description attributes them to the source.
 
