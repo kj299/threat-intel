@@ -1,6 +1,6 @@
 # Portable Behavior List (kj299/siem_fun and kj299/Morpheus)
 
-The sibling detection pack kj299/siem_fun publishes every behavior it and kj299/Morpheus look for as one list, built to be taken to any SIEM, EDR or WAF. This file says what the list is, when a report should point to it, and what a report must never do with it.
+The sibling detection pack kj299/siem_fun publishes the behaviors of its agentic-AI pack, with kj299/Morpheus's hunts over an organization's own agents, as one list, built to be taken to any SIEM, EDR or WAF. This file says what the list is, when a report should point to it, and what a report must never do with it.
 
 **It is a detection catalogue, not intelligence.** It is not an entry in the [Source Matrix](source-matrix.md), it is never the `source` of an IOC, TTP, actor or claim (R2, R3), and it does not count toward any tier or the coverage badge (R4). It does not appear in the Source Coverage Ledger.
 
@@ -15,13 +15,13 @@ The sibling detection pack kj299/siem_fun publishes every behavior it and kj299/
 | Field | What it holds |
 |---|---|
 | `id`, `kind`, `title` | The behavior's id and kind: `hunt` and `rule` (an attacker's agent seen in web, authentication, endpoint and cloud logs), `morpheus_rule` (the same for an estate running the Morpheus pipeline), `waf_rule`, and `agent_hunt` (an organization's own agent that has been turned, from kj299/Morpheus). |
-| `description` | The pattern in prose: what is counted, over what window, against what threshold. For a hunt or rule it also names the public reporting the behavior rests on. For an agent hunt it is a hypothesis and names no report. |
-| `data_sources` | The log sources the behavior needs, named without reference to any product (`web access logs`, `authentication logs`, `endpoint process events`, `agent tool calls`, ...). |
-| `attack_techniques` | MITRE ATT&CK technique IDs. Not every record has one: WAF rules carry none, and some hunts and rules carry none, so select records by `data_sources` as well as by technique ID. |
+| `description` | The pattern in prose: what is counted, over what window, against what threshold. Most hunts and rules also name the public reporting the behavior rests on, here or in `title`; some name none. An agent hunt is a hypothesis and names no report. |
+| `data_sources` | The log sources the behavior needs, named by what the log is and not by a SIEM's table or sourcetype. Values begin `web access logs`, `authentication logs`, `endpoint process events`, `agent tool calls` and the like, some carry examples in parentheses, and some are one vendor's log (`AWS CloudTrail`). Match on the whole value. |
+| `attack_techniques` | MITRE ATT&CK technique IDs. Not every record has one: WAF rules and the rules for the Morpheus pipeline carry none, and some hunts and rules carry none, so select records by `data_sources` as well as by technique ID. |
 | `sentinel_query`, `splunk_search` | The shipped query where one exists, with `<PLACEHOLDERS>` only the deployment knows. |
 | `evidence`, `false_positive_risk` | For a WAF rule, the reporting behind it and what it can catch by mistake. |
 
-Every record is `needs_validation`: none has been run on a live tenant. A threshold is the source's figure where the description says so and a starting value otherwise.
+The list is `needs_validation` as a whole: no record has been run on a live tenant. The JSON says so once, at the top; no record carries a field for it, and the CSV carries none. A threshold is the source's figure where the description says so and a starting value otherwise.
 
 ## When to point to it
 
@@ -38,11 +38,11 @@ The scope counts as well as the findings because a report that retrieved little 
 2. **A record is not a finding.** A behavior in the list says what to look for. It does not show that the activity happened, to this organization or to anyone, in the reporting window or outside it. Do not list a behavior under findings, TTPs observed, or the Threat Dashboard.
 3. **A match on ATT&CK ID is a lead to a detection, not corroboration.** When a TTP in this report shares a technique ID with a record, that record is a candidate detection for the TTP. It does not raise the TTP's confidence, and two records sharing an ID may describe different actors.
 4. **Adapting a record into this report's starters.** Allowed only when all of these hold:
-   - the record's `description` (or `evidence`, for a WAF rule) names public reporting from a Source Matrix entry, and a report from that publisher describing the behavior was read for this report. The starter's `source` is the report that was read, by publisher and date, never the list. A figure the record attributes to its reporting is carried over only if it was found in what was read;
+   - the record's `title` or `description` (or `evidence`, for a WAF rule) names public reporting from a Source Matrix entry, and a report from that publisher describing the behavior was read for this report. The starter's `source` is the report that was read, by publisher and date, never the list. A figure the record attributes to its reporting is carried over only if it was found in what was read;
    - the starter follows [siem-queries.md](siem-queries.md): normalized schema, a paired discovery query, no invented raw dataset, `status: needs_validation`;
    - thresholds are carried as the record gives them and labelled as starting values unless the description attributes them to the source.
 
-   Where any of these fails — the record names no report (every agent hunt), or names one outside the Source Matrix or not consulted — do not adapt it. Point to the list instead.
+   Where any of these fails — the record names no report (every agent hunt, and some hunts and rules), or names one outside the Source Matrix or not consulted — do not adapt it. Point to the list instead.
 
    This rule is for a record taken from the list. The starters already in [siem-queries.md](siem-queries.md), including those marked "Port of kj299/siem_fun H-AGT-NNN", are this skill's own: emit them under that file's rules, with the `source` that file gives, and do not withhold one because of this rule.
 5. **Structured output.** The pointer has no field of its own in [the output schema](../schemas/output.schema.json), and the schema is not to be widened for it. It goes in the report's prose. An adapted starter is an ordinary `hunting_queries` entry under rule 4.
@@ -59,6 +59,6 @@ The scope counts as well as the findings because a report that retrieved little 
 ```markdown
 **Standing detections beyond this report.** kj299/siem_fun publishes a portable list of behaviors for
 AI-orchestrated intrusion and for agents that have been turned (behaviors.csv, behaviors.json). Each record
-gives the pattern in prose, the log sources it needs in product-neutral terms, and its ATT&CK IDs. It is a
-detection catalogue, not a source for this report: every record is `needs_validation`.
+gives the pattern in prose, the log sources it needs, and its ATT&CK IDs where it has any. It is a detection
+catalogue, not a source for this report: the list is `needs_validation`, and no record has been run on a live tenant.
 ```
