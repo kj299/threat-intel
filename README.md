@@ -136,6 +136,7 @@ threat-intel/
         |   +-- siem-queries.md                       # SPL/KQL authoring: starter-first, normalized CIM/ASIM (no invented datasets)
         |   +-- compliance-frameworks.md              # NIST/ISO/PCI/DORA/NYDFS/SOX/GDPR
         |   +-- government-advisories.md              # government-advisory discovery receipt (CISA Advisories, CERT-EU)
+        |   +-- portable-behaviors.md                 # the sibling repos' portable behavior list: when to point to it, never a source
         |   +-- original-prompt.md                    # long-form prompt for non-Claude assistants
         +-- schemas/
         |   +-- output.schema.json                    # JSON Schema for output validation

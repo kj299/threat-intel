@@ -142,6 +142,14 @@ _SPARSITY_LANGUAGE = (
     re.compile(r"\bcoverage\s+(this\s+cycle\s+)?is\s+(honestly\s+)?(thin|limited)\b", re.IGNORECASE),
     re.compile(r"\bintelligence\s+gaps?\b", re.IGNORECASE),
     re.compile(r"\bzero\s+live\s+sources\b", re.IGNORECASE),
+    # "Nothing was retrieved for the reporting window": a report in the SOC IOC
+    # Package template, which has no Intelligence Gaps section, said only this
+    # and was failed (2026-12-18).
+    re.compile(
+        r"\b(nothing|no\s+(intelligence\s+)?(source|feed|finding)s?)\s+"
+        r"(was|were|could\s+be)\s+retrieved\b",
+        re.IGNORECASE,
+    ),
 )
 
 # Fabrication tells: addresses reserved by RFC for documentation/examples have
