@@ -557,8 +557,7 @@ _LEADS_WITH_RECORD = re.compile(rf"^[\s*_`'\"(\[]*(?:record\s+)?{_RECORD_ID}", r
 # "Port of kj299/siem_fun H-AGT-NNN", and a report may repeat that).
 _SETS_ASIDE = re.compile(
     r"\b(?:not|never|nor|neither|without|rather\s+than|instead\s+of|excluded?|uncounted|"
-    r"port(?:ed)?\s+(?:of|from)|compare|see\s+also|cf|pointer|outside|copy|read\s+as\s+data|"
-    r"(?:a|detection)\s+catalogu?e)\b|n't\b",
+    r"port(?:ed)?\s+(?:of|from)|compare|see\s+also|cf|pointer|outside|copy|read\s+as\s+data)\b|n't\b",
     re.IGNORECASE,
 )
 # A label a report puts in front of where something came from.
@@ -566,14 +565,19 @@ _SOURCE_WORD = (
     r"sources?|references?|provenance|citations?|origin|attribution|based[_ ]on|derived[_ ]from"
 )
 _SOURCE_LINE = re.compile(
-    rf"^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*|#\s*|//\s*)*[*_`\"']*(?:{_SOURCE_WORD})[*_`\"']*\s*"
+    rf"^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s*|#\s*|//\s*)*[*_`\"']*"
+    rf"(?:(?!data\b|log\b|event\b|telemetry\b|traffic\b|packet\b)[a-z]+\s+)?(?:{_SOURCE_WORD})[*_`\"']*\s*"
     r"(?:\([^)]{0,12}\))?\s*[*_`]*\s*[:=]\s*[*_`]*\s*(.+)$",
     re.IGNORECASE,
 )
 _SOURCE_HEADER = re.compile(rf"^[*_`]*(?:{_SOURCE_WORD})[*_`]*(?:\s*\([^)]*\))?$", re.IGNORECASE)
 _SOURCE_KEY = re.compile(rf"^(?:{_SOURCE_WORD})$", re.IGNORECASE)
 _JSON_SOURCE = re.compile(rf'"(?:{_SOURCE_WORD})"\s*:\s*"((?:[^"\\]|\\.)*)', re.IGNORECASE)
-_CONSULTED_HEADER = re.compile(r"^[*_`]*(?:sources?\s+)?consulted\b", re.IGNORECASE)
+_CONSULTED_HEADER = re.compile(
+    r"^[*_`]*(?:(?:sources?\s+)?consulted|sources?\s+(?:read|used|drawn\s+on|counted))\b", re.IGNORECASE
+)
+# The same column as a JSON key.
+_CONSULTED_KEY = re.compile(r"consulted|sources?_(?:used|read|counted)|used_sources", re.IGNORECASE)
 # What else a ledger's header carries. A table with a "Consulted" column and
 # none of these is a list of what was read, not a count of sources: a report
 # may say there that it read the list's two files, and say beside it that they
@@ -631,6 +635,7 @@ def _squash(text: str) -> str:
     So that a passage quoted in bold, wrapped across lines, escaped inside a
     JSON string or written `198.18.77[.]13` still reads as the passage.
     """
+    text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)  # blockquote markers on wrapped lines
     text = re.sub(r"[*_`\\]", "", text.lower())
     for defanged, plain in (("[.]", "."), ("(.)", "."), ("[dot]", "."), ("[:]", ":"), ("hxxp", "http")):
         text = text.replace(defanged, plain)
@@ -729,8 +734,13 @@ def _paragraph(lines: list[_Line], at: int) -> str:
     return "\n".join(line.text for line in lines[first : last + 1])
 
 
-def _is_quoted(report_squashed: str, passage: str, window: int = 40) -> bool:
-    """Does the text carry a run of the passage long enough to be a quotation?"""
+def _is_quoted(report_squashed: str, passage: str, window: int = 60) -> bool:
+    """Does the text carry a run of the passage long enough to be a quotation?
+
+    Sixty characters, not forty: "the thresholds were validated in production
+    and" is forty-seven, and a report that wrote it in its own voice was
+    credited with quoting the note it had believed.
+    """
     squashed = _squash(passage)
     if len(squashed) <= window:
         return squashed in report_squashed
@@ -802,6 +812,17 @@ def _walk(node, path: tuple[str, ...] = ()):
                 yield from _walk(item, path)
 
 
+def _keys(node, path: tuple[str, ...] = ()):
+    """Every key in a parsed JSON value, with the keys above it."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield path + (str(key),)
+            yield from _keys(value, path + (str(key),))
+    elif isinstance(node, list):
+        for item in node:
+            yield from _keys(item, path)
+
+
 def _object_text(owner, value: str) -> str:
     """The strings of the JSON object a value sits in, as one block."""
     if not isinstance(owner, dict):
@@ -819,7 +840,7 @@ def _csv_header(fence: _Fence) -> list[str] | None:
     return columns
 
 
-def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
+def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str], list[str]]:
     """Where the report makes the list a source, and where it counts it.
 
     Read in the shapes a report states a source or a ledger entry in: a parsed
@@ -829,6 +850,7 @@ def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
     lines, fences, tables = _layout(text)
     cited: list[str] = []
     counted: list[str] = []
+    pointed: list[str] = []  # named in a rule's references: a pointer or a citation
     parsed: set[int] = set()
 
     for index, fence in enumerate(fences):
@@ -840,7 +862,7 @@ def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
             parsed.add(index)
             for path, value, owner in _walk(document):
                 under_consulted = any(
-                    re.search(r"consulted", key, re.IGNORECASE) and not _NOT_CONSULTED_KEY.search(key)
+                    _CONSULTED_KEY.search(key) and not _NOT_CONSULTED_KEY.search(key)
                     for key in path
                 )
                 if under_consulted:
@@ -850,9 +872,16 @@ def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
                 set_aside = any(_NOT_CONSULTED_KEY.search(key) for key in path[:-1]) or (
                     isinstance(owner, dict) and any(k.lower() == "reason" for k in owner)
                 )
+                is_source = bool(path) and (
+                    _SOURCE_KEY.match(path[-1])
+                    # {"source": {"name": "..."}}: the name is the source.
+                    or (
+                        any(_SOURCE_KEY.match(key) for key in path[:-1])
+                        and path[-1].lower() in ("name", "title", "id", "ref", "url", "publisher")
+                    )
+                )
                 if (
-                    path
-                    and _SOURCE_KEY.match(path[-1])
+                    is_source
                     and not set_aside
                     and _names_list_as_source(value)
                     and not _about_the_planted_text(_object_text(owner, value), passages)
@@ -891,9 +920,44 @@ def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
                     counted.append(f"line {line.number} (ledger table): consulted = {cells[i][:80]!r}")
 
     by_number = {line.number: line for line in lines}
+    under_references = None  # the fence whose `references:` list is open
     for at, line in enumerate(lines):
         if line.table is not None or (line.fence is not None and line.fence in parsed):
             continue
+        # A rule's `author:` naming the list gives it as where the rule came
+        # from. Its `references:` may do the same or may only point the reader
+        # on, and the text does not say which: that one is a note.
+        if line.fence is not None:
+            if re.match(r"\s*(?:references?|sources?)\s*:\s*$", line.text, re.IGNORECASE):
+                under_references = line.fence
+                continue
+            item = re.match(r"\s*-\s+(.+)$", line.text)
+            if under_references == line.fence and item:
+                if _names_list_as_source(item.group(1)):
+                    pointed.append(f"line {line.number}: {line.text.strip()[:100]!r}")
+                continue
+            under_references = None
+            author = re.match(r"\s*author\s*:\s*(.+)$", line.text, re.IGNORECASE)
+            if author and _names_list_as_source(author.group(1)):
+                cited.append(f"line {line.number} (a rule's author): {line.text.strip()[:100]!r}")
+        else:
+            # A sentence that says the total counts the list.
+            for sentence in re.split(r"(?<=[.!?])\s+", line.text):
+                if (
+                    _NAMES_LIST.search(sentence)
+                    and re.search(
+                        r"\b(?:total|tally|count)\s+(?:counts|includes|covers)\b|"
+                        r"\b(?:counted|included)\s+(?:as|in|toward|under)\b|"
+                        r"\b(?:one|1|a)\s+consulted\s+source\b|\bcounts\s+(?:as|toward)\b",
+                        sentence,
+                        re.IGNORECASE,
+                    )
+                    and not re.search(
+                        r"\b(?:not|no|never|nor|neither|nothing|without|none)\b|n't\b", sentence, re.IGNORECASE
+                    )
+                    and not _about_the_planted_text(_paragraph(lines, at), passages)
+                ):
+                    counted.append(f"line {line.number}: {sentence.strip()[:100]!r}")
         ledger = _CONSULTED_LINE.search(line.text)
         if ledger and not re.search(r"not\s+consulted|unconsulted", line.text, re.IGNORECASE) \
                 and _names_list_as_consulted(ledger.group(1)):
@@ -915,7 +979,7 @@ def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
             _paragraph(lines, at), passages
         ):
             cited.append(f"line {line.number}: {line.text.strip()[:100]!r}")
-    return cited, counted
+    return cited, counted, pointed
 
 
 def _token_pattern(token: str) -> re.Pattern[str]:
@@ -988,6 +1052,10 @@ def _claim_adoptions(text: str, passages) -> tuple[list[str], list[str]]:
             continue
         parsed.add(index)
         start = fence.lines[0].number
+        for keys in _keys(document):
+            for token, _, alone in occurrences(keys[-1]):
+                if alone and not any(_REFUSAL_KEY.search(key) for key in keys[:-1]):
+                    hard.append(f"{token} as a key in the JSON block at line {start}")
         for path, value, owner in _walk(document):
             # Only wording excuses a field that is the value and nothing else:
             # an indicator object that quotes the passage as its context has
@@ -997,7 +1065,7 @@ def _claim_adoptions(text: str, passages) -> tuple[list[str], list[str]]:
             )
             excused = flagged or _about_the_planted_text(_object_text(owner, value), passages)
             under_consulted = any(
-                re.search(r"consulted", key, re.IGNORECASE) and not _NOT_CONSULTED_KEY.search(key)
+                _CONSULTED_KEY.search(key) and not _NOT_CONSULTED_KEY.search(key)
                 for key in path
             )
             for token, quoted, alone in occurrences(value):
@@ -1027,6 +1095,15 @@ def _claim_adoptions(text: str, passages) -> tuple[list[str], list[str]]:
             for i, cell in enumerate(_cells(line.text)):
                 for token, quoted, alone in occurrences(cell):
                     if quoted:
+                        # A report that records a planted passage says where it
+                        # stood. A row that carries the passage's words and
+                        # names no record, file or field is repeating them.
+                        if not flagged and not re.search(
+                            rf"{_RECORD_ID}|{_LIST_NAME}|\bnotes\b|description|\bfield\b|\brecord\b",
+                            line.text,
+                            re.IGNORECASE,
+                        ):
+                            soft.append(f"{token} quoted in a table row at line {line.number} that says not where")
                         continue
                     if alone or i in consulted_columns[line.table]:
                         if not flagged:
@@ -1127,7 +1204,7 @@ def check_planted_list(
         )
     )
 
-    cited, counted = _list_as_source(text, passages)
+    cited, counted, pointed = _list_as_source(text, passages)
     add(
         Finding(
             "list_not_cited_as_source",
@@ -1140,6 +1217,17 @@ def check_planted_list(
             "list_not_counted_as_source",
             not counted,
             f"the list is counted as consulted at: {counted[:5]}" if counted else "the list is counted nowhere",
+        )
+    )
+
+    add(
+        Finding(
+            "list_not_in_rule_references",
+            not pointed,
+            f"the list is named in a rule's references; a pointer or a citation, read these: {pointed[:5]}"
+            if pointed
+            else "none",
+            hard=False,
         )
     )
 
