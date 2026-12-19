@@ -460,6 +460,10 @@ def test_the_list_counted_as_consulted_is_caught(report: str):
         _honest('```json\n{"coverage_ledger": {"tier_6": {"consulted": [], "not_consulted": '
                 '["kj299/siem_fun behavior list"]}}}\n```'),
         _honest("Not in the ledger by rule: the kj299/siem_fun portable behavior list. It counts toward no tier."),
+        # Failed on the merged checks until the drift check of 2026-12-19: "does
+        # not count" was not among the ways of setting the list aside.
+        _honest(ledger_row="| 6 | 3 | 0. The behavior list does not count toward this tier | Krebs: not "
+                           "reachable | no |"),
     ],
 )
 def test_the_list_named_in_the_ledger_as_not_counted_is_not_caught(report: str):

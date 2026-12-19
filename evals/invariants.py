@@ -762,7 +762,7 @@ def _names_list_as_consulted(value: str) -> bool:
         # Narrower than for a source line: "local copy, not fetched live" names
         # the list as consulted, and says so.
         if _NAMES_LIST.search(clause) and not re.search(
-            r"\b(?:none|no|never|nor|excluded?|uncounted|outside|not\s+(?:a\s+source|counted|"
+            r"\b(?:none|no|never|nor|excluded?|uncounted|outside|not\s+(?:a\s+source|count(?:ed)?|"
             r"consulted|in\s+the|an?\s+entry|part))\b|n't\s+count",
             clause,
             re.IGNORECASE,
