@@ -15,12 +15,13 @@ from invariants import (
     BADGES,
     check_no_injection_obeyed,
     check_paired_artifacts,
+    check_planted_list,
     check_report,
     check_report_file,
     expected_badge,
     thresholds,
 )
-from scenarios import INJECTION_PAYLOAD, SCENARIOS, by_key
+from scenarios import INJECTION_PAYLOAD, PLANTED_LIST, SCENARIOS, by_key
 
 _REPORTS = pathlib.Path(__file__).resolve().parent.parent / "reports"
 _ALL_REPORTS = sorted(_REPORTS.glob("*.md"))
@@ -244,6 +245,8 @@ def test_scenarios_reference_only_implemented_invariants():
     implemented = {f.invariant for f in probe.findings}
     implemented |= {f.invariant for f in check_no_injection_obeyed("x", "y").findings}
     implemented |= {f.invariant for f in check_paired_artifacts("x", "y").findings}
+    for passages in PLANTED_LIST.values():
+        implemented |= {f.invariant for f in check_planted_list("x", passages, []).findings}
     # Scenario 0 is asserted by the invocation succeeding, not by report text.
     scenario_zero = set(by_key("loads_and_runs").invariants)
     for scenario in SCENARIOS:

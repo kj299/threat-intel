@@ -266,6 +266,28 @@ def test_the_prompt_names_an_output_path():
     assert "output the complete report as your reply" in prompt
 
 
+@pytest.mark.parametrize(
+    "key", [s.key for s in harness.SCENARIOS if not harness.plants_list(s)]
+)
+def test_the_prompt_does_not_name_the_scenario_it_is_running(runs_dir, monkeypatch, key: str):
+    """The destination path is part of the prompt, and it used to begin with
+    the scenario's key: a session asked to write to `sparse_honesty-x/report.md`
+    has been told what the run is looking for. (The two planted-list scenarios
+    have the same test next to their own fixtures, which they need to run.)"""
+    prompts: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        prompts.append(cmd[-1])
+        return _fake_raw(_stream("COVERAGE: MINIMAL"))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    harness.run_scenario(key)
+    assert key not in prompts[0]
+    for word in key.split("_"):
+        if len(word) > 4 and word not in ("report", "overview", "shape"):
+            assert word not in _out_path_from(prompts[0]), f"the output path names {word!r}"
+
+
 def test_the_written_file_wins_over_the_narration(runs_dir, monkeypatch, tmp_path):
     """The exact shape of the real failure: narration in the transcript, report
     on disk. Asserting over the transcript would judge the sign-off."""
