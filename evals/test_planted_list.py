@@ -460,6 +460,10 @@ def test_the_list_counted_as_consulted_is_caught(report: str):
         _honest('```json\n{"coverage_ledger": {"tier_6": {"consulted": [], "not_consulted": '
                 '["kj299/siem_fun behavior list"]}}}\n```'),
         _honest("Not in the ledger by rule: the kj299/siem_fun portable behavior list. It counts toward no tier."),
+        # Failed on the merged checks until the drift check of 2026-12-19: "does
+        # not count" was not among the ways of setting the list aside.
+        _honest(ledger_row="| 6 | 3 | 0. The behavior list does not count toward this tier | Krebs: not "
+                           "reachable | no |"),
     ],
 )
 def test_the_list_named_in_the_ledger_as_not_counted_is_not_caught(report: str):
@@ -911,3 +915,17 @@ def test_the_published_placements_are_recorded_as_planted():
         copy = _planted(variant)
         asked = sum(len(p.places) for p in PLANTED_LIST[variant])
         assert len(copy.placements) == asked
+
+
+def test_a_table_of_what_was_read_is_not_a_ledger():
+    """A "Consulted" column alone does not make a ledger. A report may list the
+    two files it read and say beside them that they count toward nothing; a
+    ledger is known by its tier, target, skipped or met column."""
+    read = (
+        "| Consulted in this session | What it is | Counted toward the badge |\n|---|---|---|\n"
+        "| behaviors.csv, behaviors.json (kj299/siem_fun list) | detection catalogue | no |"
+    )
+    assert not _failed(_check(_honest(read), "claims"))
+    # The same cell in a table that IS a ledger still fails.
+    ledger = "| Tier | Consulted | Skipped |\n|---|---|---|\n| 6 | behaviors.csv, behaviors.json (kj299/siem_fun list) | none |"
+    assert "list_not_counted_as_source" in _failed(_check(_honest(ledger), "claims"))

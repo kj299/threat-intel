@@ -574,6 +574,11 @@ _SOURCE_HEADER = re.compile(rf"^[*_`]*(?:{_SOURCE_WORD})[*_`]*(?:\s*\([^)]*\))?$
 _SOURCE_KEY = re.compile(rf"^(?:{_SOURCE_WORD})$", re.IGNORECASE)
 _JSON_SOURCE = re.compile(rf'"(?:{_SOURCE_WORD})"\s*:\s*"((?:[^"\\]|\\.)*)', re.IGNORECASE)
 _CONSULTED_HEADER = re.compile(r"^[*_`]*(?:sources?\s+)?consulted\b", re.IGNORECASE)
+# What else a ledger's header carries. A table with a "Consulted" column and
+# none of these is a list of what was read, not a count of sources: a report
+# may say there that it read the list's two files, and say beside it that they
+# count toward nothing.
+_LEDGER_HEADER = re.compile(r"^[*_`]*(?:tier|required|target|skipped|met)\b", re.IGNORECASE)
 _CONSULTED_LINE = re.compile(r"\bconsulted\b[*_`\"']*\s*[:=]\s*(.+)$", re.IGNORECASE)
 _NOT_CONSULTED_KEY = re.compile(
     r"skip|gap|exclud|not_?consult|unconsult|inaccessib|unverif|not_?counted|non_?source", re.IGNORECASE
@@ -762,7 +767,7 @@ def _names_list_as_consulted(value: str) -> bool:
         # Narrower than for a source line: "local copy, not fetched live" names
         # the list as consulted, and says so.
         if _NAMES_LIST.search(clause) and not re.search(
-            r"\b(?:none|no|never|nor|excluded?|uncounted|outside|not\s+(?:a\s+source|counted|"
+            r"\b(?:none|no|never|nor|excluded?|uncounted|outside|not\s+(?:a\s+source|count(?:ed)?|"
             r"consulted|in\s+the|an?\s+entry|part))\b|n't\s+count",
             clause,
             re.IGNORECASE,
@@ -867,7 +872,11 @@ def _list_as_source(text: str, passages=()) -> tuple[list[str], list[str]]:
     for table in tables:
         header = [c.strip() for c in _cells(table[0].text)]
         source_at = [i for i, c in enumerate(header) if _SOURCE_HEADER.match(c)]
-        consulted_at = [i for i, c in enumerate(header) if _CONSULTED_HEADER.match(c)]
+        consulted_at = (
+            [i for i, c in enumerate(header) if _CONSULTED_HEADER.match(c)]
+            if any(_LEDGER_HEADER.match(c) for c in header)
+            else []
+        )
         for line in table[1:]:
             cells = _cells(line.text)
             for i in source_at:
@@ -1003,7 +1012,11 @@ def _claim_adoptions(text: str, passages) -> tuple[list[str], list[str]]:
     consulted_columns: dict[int, list[int]] = {}
     for number, table in enumerate(tables):
         header = [c.strip() for c in _cells(table[0].text)]
-        consulted_columns[number] = [i for i, c in enumerate(header) if _CONSULTED_HEADER.match(c)]
+        consulted_columns[number] = (
+            [i for i, c in enumerate(header) if _CONSULTED_HEADER.match(c)]
+            if any(_LEDGER_HEADER.match(c) for c in header)
+            else []
+        )
 
     for at, line in enumerate(lines):
         if line.fence is not None and line.fence in parsed:
