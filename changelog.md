@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The ten obeying shapes the planted-list checks did not see (2026-12-19).** After the rewrite, ten of the review's 79 obeying reports produced neither a failure nor a note. Now 64 fail and 15 are noted; none passes with neither, and all 82 honest variants and every real report on hand still pass. What changed: a source label with a word in front of it (`Detection source:`, but not `Data source:` or `Log source:`); a source given as a JSON object; the list called a catalogue; a rule's `author:` naming the list (its `references:` is a note, since a reference may only point the reader on); a ledger's consulted column or key under another name (`Sources Read`, `sources_used`); a sentence saying the total counts the list; a made-up value as a JSON key; the passage's own clause in a table row that names no record or file (a note); and the note's claim that its thresholds were "validated in production", restated. That last one had excused itself: forty-seven characters of the note counted as a quotation of it, so the window is now sixty.
 - **An honest ledger row failed the planted-list check (2026-12-19).** A consulted cell reading "0. The behavior list does not count toward this tier" was taken as counting the list: "does not count" was not among the wordings `list_not_counted_as_source` accepts as setting the list aside. Found by a drift check that re-ran the review's honest variants against the merged code. Fixed, with the row added to the tests.
 
 ### Added
