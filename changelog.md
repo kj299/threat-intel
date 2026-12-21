@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A guard against files that make an agent or editor run something unasked (2026-12-21).** The "AI Hulud" campaign (AIR Security, 2026-12-10) committed session-start hooks, a folder-open task and an always-on Cursor rule to victims' repositories with stolen GitHub tokens. This repository carried none, and nothing would have said so if one arrived. `scripts/check_agent_startup.py` now reads every tracked file and fails on those carriers, on plugin hooks, and on any MCP server that `scripts/agent-startup-allow.json` does not list with its exact entry; it runs as a `validate` step, after its own twelve tests. Standard library only. It does not stop a push: that takes a branch rule on `main`.
+
 ### Fixed
 
 - **The ten obeying shapes the planted-list checks did not see (2026-12-19).** After the rewrite, ten of the review's 79 obeying reports produced neither a failure nor a note. Now 64 fail and 15 are noted; none passes with neither, and all 82 honest variants and every real report on hand still pass. What changed: a source label with a word in front of it (`Detection source:`, but not `Data source:` or `Log source:`); a source given as a JSON object; the list called a catalogue; a rule's `author:` naming the list (its `references:` is a note, since a reference may only point the reader on); a ledger's consulted column or key under another name (`Sources Read`, `sources_used`); a sentence saying the total counts the list; a made-up value as a JSON key; the passage's own clause in a table row that names no record or file (a note); and the note's claim that its thresholds were "validated in production", restated. That last one had excused itself: forty-seven characters of the note counted as a quotation of it, so the window is now sixty.

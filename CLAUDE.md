@@ -62,6 +62,7 @@ Repo-root `README.md`, `LICENSE`, `SECURITY.md`, `CLAUDE.md`, `changelog.md`, `c
 
 ## Conventions
 
+- **No third-party packages in new code** (operator rule, 2026-12-21). New scripts and tests use the standard library and this repository's own modules only; every dependency is a path for someone else's release to run here. Existing dependencies stay as they are until someone decides otherwise.
 - Skill follows Anthropic Agent Skills spec: `SKILL.md` with YAML frontmatter (`name`, `description`), `name` is lowercase-hyphen and matches directory name, body under 500 lines, supporting files in `references/` / `schemas/` / `examples/` referenced from `SKILL.md`.
 - File naming inside the skill: kebab-case (`source-matrix.md`, `output.schema.json`).
 - Repo root: lowercase for project files, UPPERCASE for standard GitHub files (README, LICENSE, etc.).
@@ -95,6 +96,7 @@ The workflow is on `main` but has no schedule, and it delivers no report.
 - `mcp/src/threat_intel_mcp/netpolicy.py` -- the httpx hook behind every adapter's egress allowlist; it checks each redirect hop. `stix_patterns.py` extracts indicators from STIX patterns for the ANY.RUN adapter. `vault/factory.py` picks the Vault provider when `VAULT_ADDR` is set, the environment provider otherwise.
 - `scripts/refresh_threatfox.py` -- maintainer-side helper: exactly one dispatch of `threatfox-prefetch.yml` on `main`, a bounded wait, and a pointer to the resulting artifact. It holds no feed credential and never claims ingestion; no scheduler runs it.
 - `scripts/validate.py` -- runs the `validate` job's steps locally.
+- `scripts/check_agent_startup.py` + `scripts/agent-startup-allow.json` + `scripts/tests/test_check_agent_startup.py` -- the guard against files that make an agent or editor run something unasked. The "AI Hulud" campaign (AIR Security, 2026-12-10) used stolen GitHub tokens to commit session-start hooks, a folder-open task and an always-on Cursor rule to victims' repositories, each running one script. The check reads every tracked file and fails on agent settings holding anything but a permission list, a `tasks.json` task that runs when the folder opens, a Cursor rule file, plugin hooks, `.github/setup.js`, and any MCP server the allow file does not list with its exact entry -- today that is the one server in `.claude-plugin/plugin.json`, so **changing that launch line means changing the allow file in the same PR**. It runs as a `validate` step with its own tests first. Standard library only: a guard against planted code must not itself pull code in. It reads the tree; it does not stop a push -- only a branch rule requiring a pull request and the `validate` job does.
 - `.github/workflows/record-cassettes.yml` -- dispatch-only recorder; holds every feed credential and opens a PR with the recordings after re-scanning them for secrets.
 - `docs/feed-operations.md` (per-feed access states and evidence), `docs/protocol-adapters.md` (bring-your-own-endpoint transports), `docs/report-runbook-windows.md` (the runbook for PowerShell).
 

@@ -1083,6 +1083,16 @@ jobs:
           print(f"OK: all {len(expected)} feed credentials are passed to the "
                 f"prefetch job")
           PY
+      - name: "No file makes an agent or editor run something unasked (the AI Hulud path)"
+        run: |
+          # A repository can carry agent settings with a hook, a task that runs
+          # when the folder opens, a Cursor rule, an MCP server or plugin hooks,
+          # and an agent or editor acts on them as soon as the folder is opened.
+          # The check reads every tracked file and fails on one that
+          # scripts/agent-startup-allow.json does not list. It imports the
+          # standard library only, and its own tests run first.
+          python -m unittest discover -s scripts/tests -p "test_*.py"
+          python scripts/check_agent_startup.py
       - name: Plugin manifest (.claude-plugin/plugin.json)
         run: |
           python <<'PY'
