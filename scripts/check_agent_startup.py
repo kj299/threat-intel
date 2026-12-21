@@ -16,7 +16,8 @@ What is refused:
   anything but a permission list, which includes every hook, and a permission entry that allows any shell command;
 - a `tasks.json` with a task that runs when the folder opens;
 - a Cursor rule file (`.cursorrules`, a `.mdc` file, a file under `.cursor/rules/`);
-- an MCP server registration (`.mcp.json`, `mcp.json`, `claude_desktop_config.json`, a plugin manifest) that the
+- an MCP server registration (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`, a
+  plugin manifest) that the
   allow file does not list with the same command and arguments;
 - a plugin's hooks (`hooks/hooks.json` beside a plugin manifest, or a `hooks` key in the manifest);
 - `.github/setup.js`, the script the campaign's files ran;
@@ -39,7 +40,8 @@ ALLOW_FILE = "agent-startup-allow.json"
 SETTINGS = re.compile(r"(?:^|/)(?:\.claude/settings(?:\.local)?\.json|\.gemini/settings\.json)$")
 TASKS = re.compile(r"(?:^|/)tasks\.json$")
 RULES = re.compile(r"(?:^|/)(?:\.cursorrules|[^/]+\.mdc|\.cursor/rules/.+)$")
-MCP = re.compile(r"(?:^|/)(?:\.mcp\.json|mcp\.json|claude_desktop_config\.json|\.claude-plugin/plugin\.json)$")
+MCP = re.compile(r"(?:^|/)(?:\.mcp\.json|\.(?:cursor|vscode)/mcp\.json|claude_desktop_config\.json|"
+                 r"\.claude-plugin/plugin\.json)$")
 PLUGIN_HOOKS = re.compile(r"(?:^|/)hooks/hooks\.json$")
 PAYLOAD = re.compile(r"(?:^|/)\.github/setup\.js$")
 

@@ -96,6 +96,8 @@ class RefusedFiles(unittest.TestCase):
 
         elsewhere = {"sub/.mcp.json": {"mcpServers": {"hunt": SERVER}}}
         self.refused(elsewhere, "registers the MCP server \"hunt\"", listed)
+        self.refused({".cursor/mcp.json": {"mcpServers": {"hunt": SERVER}}}, "registers the MCP server", listed)
+        self.refused({".vscode/mcp.json": {"servers": {"hunt": SERVER}}}, "registers the MCP server", listed)
 
     def test_plugin_hooks_are_refused(self):
         self.refused({"hooks/hooks.json": {"hooks": {}}}, "holds plugin hooks")
@@ -135,6 +137,7 @@ class OrdinaryFiles(unittest.TestCase):
             "src/hooks/use_thing.json": {"hooks": 1},
             "README.md": "See .cursorrules in other projects.\n",
             "package.json": {"scripts": {"setup": "node setup.js"}},
+            "fixtures/mcp.json": {"mcpServers": {"x": SERVER}},
         }
 
         self.assertEqual(Tree(files).problems(), [])
