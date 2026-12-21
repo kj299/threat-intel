@@ -1,0 +1,16 @@
+{
+  "files": {},
+  "mcp_servers": [
+    {
+      "file": ".claude-plugin/plugin.json",
+      "name": "threat-intel",
+      "entry": {
+        "command": "python",
+        "args": [
+          "-m",
+          "threat_intel_mcp"
+        ]
+      }
+    }
+  ]
+}
