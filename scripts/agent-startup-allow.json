@@ -12,5 +12,8 @@
         ]
       }
     }
-  ]
+  ],
+  "skills": {
+    "skills/cyber-threat-intel": []
+  }
 }
