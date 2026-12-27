@@ -152,7 +152,7 @@
           {
             "cve_id": "CVE-2023-4966",
             "cvss_score": 9.4,
-            "days_since_disclosure": 14,
+            "days_since_disclosure": 901,
             "exploit_maturity": "In-The-Wild",
             "greynoise_activity": true,
             "greynoise_classification": "malicious",
@@ -650,7 +650,7 @@
           "further_reading": [
             {
               "title": "Microsoft Report: Midnight Blizzard",
-              "url": "https://www.microsoft.com/security/blog/tag/midnight-blizzard/",
+              "url": "https://www.microsoft.com/en-us/security/blog/2024/01/25/midnight-blizzard-guidance-for-responders-on-nation-state-attack/",
               "type": "Vendor Report"
             },
             {

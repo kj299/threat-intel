@@ -482,7 +482,7 @@ Rotate a feed's credential without downtime:
 
 1. **Issue** the new key in the provider's console (most allow two live keys during overlap).
 2. **Store** it: env mode — update the env var and restart the server; Vault mode — `vault kv put secret/<adapter>/api_key api_key=<new-key>` (KV v2 keeps the prior version, so rollback is `vault kv rollback -mount=secret <adapter>/api_key`). Multi-field protocol creds rotate the same way, key by key.
-3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted`, not `unverified`.
+3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`), not `unverified`.
 4. **Revoke** the old key once traffic is confirmed on the new one.
 
 The server fetches credentials lazily per client, so Vault rotations are picked up on the next fetch without a restart; env-var rotations require a restart.
@@ -606,7 +606,7 @@ tests/
 
 This package provides the **runtime and live data**. [`kj299/threat-intel`](https://github.com/kj299/threat-intel) provides the **prompt and schema**. The AI assistant uses both together: the skill structures the report; this server supplies current IOCs from subscribed feeds.
 
-Schema contract: `ioc_network` objects from this server match the definition in [`skills/cyber-threat-intel/schemas/output.schema.json`](https://github.com/kj299/threat-intel/blob/main/skills/cyber-threat-intel/schemas/output.schema.json) exactly.
+Schema contract: `ioc_network` objects from this server validate against the definition in [`skills/cyber-threat-intel/schemas/output.schema.json`](https://github.com/kj299/threat-intel/blob/main/skills/cyber-threat-intel/schemas/output.schema.json); some carry extra keys (`source_evidence`, `port`).
 
 ## Rendering a markdown report
 
@@ -688,7 +688,8 @@ Three details worth knowing, each read from MISP's own source rather than assume
   for detection". A truthiness check treats `"0"` as True and emits every piece
   of context as a blockable indicator.
 - **`misp_json_self` is a per-minute keep-alive.** It carries no indicators but
-  distinguishes "connected, quiet" from "never connected" — the transport-level
+  distinguishes "connected, quiet" from "never connected" when
+  `window_seconds` is at least 61 (at the default 5 both return nothing) — the transport-level
   form of the empty-parse distinction in #106.
 
 **No endpoint is committed.** MISP's own default is `tcp://127.0.0.1:50000`, but

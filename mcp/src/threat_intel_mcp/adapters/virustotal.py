@@ -216,7 +216,7 @@ class VirusTotalAdapter:
         return httpx.AsyncClient(
             headers={
                 "x-apikey": api_key,
-                "User-Agent": "threat-intel-mcp/0.13 (kj299/threat-intel)",
+                "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
                 "Accept": "application/json",
             },
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),

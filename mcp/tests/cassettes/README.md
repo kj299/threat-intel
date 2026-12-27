@@ -17,11 +17,13 @@ Hand-written mocks are still the right tool for edge cases — malformed bodies,
 
 ## Recording
 
-Needs network egress to the feed hosts, which the cloud dev sandbox does not
-have (`CONNECT tunnel failed, response 403`).
+Needs network egress to the feed hosts. A cloud dev sandbox may not have it
+(`CONNECT tunnel failed, response 403`); try one feed first, since this differs
+between environments.
 
-**From a GitHub runner** — Actions → **record-cassettes** → Run workflow. Opens
-a draft PR with the result. Runners have open outbound internet.
+**From a GitHub runner** — Actions → **record-cassettes** → Run workflow. Pushes
+the result to `chore/record-cassettes`, and opens a draft PR from it only where
+the repository lets Actions open one (so far this one has not). Runners have open outbound internet.
 
 **Locally**, from a host with egress:
 

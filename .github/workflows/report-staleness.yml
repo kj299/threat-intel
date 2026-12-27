@@ -60,7 +60,7 @@ jobs:
           title="Report pipeline stale: no new report in ${age_days} days"
           body="The newest commit touching \`reports/\` is $(git log -1 --format=%cs -- reports/) — ${age_days} days ago, over the ${MAX_AGE_DAYS}-day threshold.
 
-          The scheduled report session has likely stopped running. See \`docs/report-runbook.md\` for how reports are produced and how to run one manually. Close this issue when a fresh report lands in \`reports/\`.
+          This does not show that reports have stopped: \`reports/\` is a frozen eval corpus that no run commits to, so this alarm fires whenever it is dispatched. Whether reports are being delivered is what the report-delivery workflow checks. See \`docs/report-runbook.md\`.
 
           _Opened automatically by the report-staleness workflow._"
           # Title-based dedupe: bump the existing open alarm instead of stacking new ones.

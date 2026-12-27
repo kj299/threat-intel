@@ -97,7 +97,7 @@ mcp = MCPServer(
         "versions that fix them. Neither discovers CVEs, so neither is part of "
         "fetch_all_cves. virustotal_enrich_iocs scores indicators you already "
         "hold, one lookup each against a 500/day quota. "
-        "Use fetch_all_iocs to query every configured IOC feed at once (concurrent, "
+        "Use fetch_all_iocs to query every IOC feed at once (concurrent, "
         "with per-source circuit breakers and merged deduplication), or call an "
         "individual feed tool for a single source. "
         "After calling a feed tool, pass the returned iocs array as context and set "
@@ -1448,7 +1448,7 @@ async def nvd_fetch_cves(
             "NVD credential provider unavailable",
         )
     except ValueError:
-        raise  # invalid feed_types / time_range — a caller error, surface verbatim
+        raise  # invalid feed_types — a caller error, surface verbatim
     except Exception as exc:
         logger.warning("NVD upstream fetch failed: %s", type(exc).__name__)
         return _degraded_vuln_result(
@@ -1485,7 +1485,7 @@ async def fetch_all_cves(time_range: str = "7d") -> dict[str, Any]:
 
     Queries the CVE feeds (CISA KEV, NVD, VulnCheck KEV) at the same time,
     sanitises/validates/deduplicates each source, then merges everything into a
-    single set de-duplicated by CVE ID (a CVE present in both keeps the
+    single set de-duplicated by CVE ID (a CVE present in more than one keeps the
     highest-CVSS copy and gains a corroborated-by tag plus KEV's
     exploit_status/due-date enrichment). Each source is guarded by its own
     circuit breaker and bounded backoff retry, so one slow or failing feed
@@ -1532,8 +1532,9 @@ async def fetch_all_cves(time_range: str = "7d") -> dict[str, Any]:
 async def list_available_feeds() -> dict[str, Any]:
     """List the threat intelligence feeds available in this MCP server instance.
 
-    Returns each feed's name, tier, supported feed_types, and whether credentials
-    are currently configured.
+    Returns each feed's name, tier, supported feed_types, whether credentials are
+    currently configured, and an ``integration_status`` block (how and when the
+    feed was last verified, and its known limitation).
     """
     qfeeds_cred_ok = True
     try:

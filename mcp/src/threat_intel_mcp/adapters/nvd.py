@@ -262,7 +262,7 @@ class NVDAdapter:
     def _make_client(self, api_key: str | None) -> httpx.AsyncClient:
         headers = {
             "Accept": "application/json",
-            "User-Agent": "threat-intel-mcp/0.13 (kj299/threat-intel)",
+            "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
         }
         if api_key:
             headers["apiKey"] = api_key

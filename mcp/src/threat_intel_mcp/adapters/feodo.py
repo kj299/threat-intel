@@ -175,8 +175,8 @@ class FeodoTrackerAdapter:
     def _auth_header(self) -> dict[str, str]:
         """Send the shared abuse.ch key when one exists; work without it.
 
-        See ``threatfox.py`` for why this is optional: the download paths are a
-        grandfathered route, and an absent key must not break a feed that
+        The key is optional here: the download path answers without one, and an
+        absent key must not break a feed that
         answers today. A provider outage still propagates.
         """
         if self._credentials is None:

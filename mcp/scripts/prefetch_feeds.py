@@ -97,7 +97,7 @@ def assert_no_credentials(payload: str) -> None:
 # sweep: 1000 is ten keyless requests. A normal window is ~12k CVEs, so this is a
 # sample and the payload says so (`selected_from`, `selection`).
 _MAX_CVES_TO_SCORE = 1000
-_EPSS_SELECTION = "not already in CISA KEV first, then highest CVSS"
+_EPSS_SELECTION = "not already in a KEV catalogue (CISA or VulnCheck) first, then highest CVSS"
 
 
 def _epss_priority(v: dict) -> tuple:
@@ -167,7 +167,7 @@ async def _enrich_with_osv(epss: dict | None) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - the CVEs still ship without packages
         reason = f"{type(exc).__name__}: {exc}"
         print(f"OSV enrichment degraded: {reason}", file=sys.stderr)
-        return {"enrichments": [], "source": "OSV.dev", "record_count": 0,
+        return {"enrichments": [], "source": "OSV", "record_count": 0,
                 "found": [], "not_found": [], "failed": ids, "error": reason, **sample}
 
 
@@ -301,7 +301,8 @@ async def collect(time_range: str, virustotal_limit: int = _DEFAULT_VT_LIMIT) ->
         fan_out(_FEED_SOURCES, time_range=time_range),
         fan_out_vulns(_VULN_SOURCES, time_range=time_range),
     )
-    # Sequential, not gathered: both need what the fan-outs just produced.
+    # Sequential, not gathered: EPSS and VirusTotal need what the fan-outs just
+    # produced, and OSV needs the EPSS scores.
     epss = await _score_with_epss(vulns)
     osv = await _enrich_with_osv(epss)
     virustotal = await _enrich_with_virustotal(iocs, virustotal_limit)

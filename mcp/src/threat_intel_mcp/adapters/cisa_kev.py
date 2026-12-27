@@ -6,7 +6,9 @@ vulnerability record (see ``vulns.py``). Every CVE in this catalog is, by
 definition, actively exploited, so records carry ``exploit_status:
 known_exploited``.
 
-No credential required — this is a free, public government feed.
+No credential required — this is a free, public government feed. When cisa.gov
+cannot be read, the adapter falls back to CISA's own mirror on GitHub
+(``cisagov/kev-data``), validates it, and says so in ``partial_failure``.
 
 Feed contract (verified against the OpenCTI CISA-KEV connector + its test
 fixtures, 2026):
@@ -140,7 +142,7 @@ class CISAKEVAdapter:
         return httpx.AsyncClient(
             headers={
                 "Accept": "application/json",
-                "User-Agent": "threat-intel-mcp/0.13 (kj299/threat-intel)",
+                "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
             },
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
             event_hooks=egress_event_hooks("www.cisa.gov", "raw.githubusercontent.com"),

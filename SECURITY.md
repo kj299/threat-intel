@@ -88,7 +88,7 @@ Most valuable first:
 So you can tell the difference between a gap and a deliberate choice:
 
 - Credentials are not committed. `.env` is git-ignored, `mcp/.env.example`
-  carries names only, and vcrpy cassettes are scrubbed with the scrubbing
+  carries names and placeholders only, and vcrpy cassettes are scrubbed with the scrubbing
   itself asserted in CI (issue #111). That assertion has one known failure:
   the abuse.ch Auth-Key sat in two cassettes from 2026-09-12 to 2026-10-17
   because its header was not on the scrub list (see the changelog); the list

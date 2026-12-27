@@ -17,9 +17,10 @@ What this module guarantees
 by header (``x-apikey``, ``Authorization``, NVD's ``apiKey``) and two by query
 string (Shodan's and Pulsedive's ``key=``), so a naive recording writes live keys into a file
 destined for version control. ``audit.py`` redacts *logs*; it has never touched
-test fixtures. The scrubbing below is the only thing standing between a
-recording session and a committed secret, so it fails closed: unknown auth-ish
-headers are dropped rather than kept.
+test fixtures. The scrubbing below covers the headers named in
+``secret_fields.py`` and the query parameters named here, and **nothing else**:
+an unknown header is kept, so a new feed's credential header must be added
+there. The recorder's re-scan and ``test_vcr_harness.py`` are the backstops.
 
 Playback never touches the network. ``record_mode="none"`` means a request with
 no matching cassette entry raises instead of silently reaching out, so a test
@@ -44,7 +45,7 @@ CASSETTE_DIR = pathlib.Path(__file__).parent / "cassettes"
 # Credential-bearing query parameters. Shodan puts its key in the URL, which is
 # also why audit.py has a redact_url in the first place.
 _SECRET_QUERY_PARAMS = [
-    "key",        # Shodan
+    "key",        # Shodan, Pulsedive
     "apiKey",     # NVD
     "api_key",
     "token",
@@ -125,8 +126,8 @@ def build_vcr(record_mode: str = "none") -> vcr.VCR:
         filter_headers=[(h, _REDACTED) for h in _SECRET_HEADERS],
         filter_query_parameters=[(q, _REDACTED) for q in _SECRET_QUERY_PARAMS],
         before_record_response=_scrub_response,
-        # Match on method + URI only. Bodies are irrelevant (every feed call is
-        # a GET) and matching on headers would make a cassette break the moment
+        # Match on method + URI only. Bodies are not compared (one feed,
+        # ThreatFox, POSTs, and to a single endpoint) and matching on headers would make a cassette break the moment
         # a User-Agent version string changes.
         #
         # The query is compared with clock-derived parameters excluded — see

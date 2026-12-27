@@ -87,6 +87,9 @@ grep -r "\[.*\](.*\.md)" *.md skills/ | grep -i CHANGELOG
 - If you add a source, verify it's tagged `[MUST]` or `[SHOULD]` identically in all three mirrored files CI compares line for line: `skills/cyber-threat-intel/references/source-matrix.md`, `skills/cyber-threat-intel/references/original-prompt.md` and `standalone/cyber-threat-intel-prompt.md`; also add any `[MUST]` source to the condensed list in `standalone/cyber-threat-intel-skill.md`, which promises the same `[MUST]` set and is not CI-compared
 - If you modify source coverage rules (R1-R6), update all references in `SKILL.md`, `references/`, `original-prompt.md`, `spec.yaml`, and both `standalone/` distributions
 
+**If you added a script to the skill, a skill, or an MCP server, or changed the server's launch line:**
+`scripts/check_agent_startup.py` refuses anything of this kind that `scripts/agent-startup-allow.json` does not list, so change the allow file in the same pull request, where a reviewer sees it.
+
 **If you bumped the version:**
 The version string lives in six places. CI fails if they disagree. Bump all six together (source of truth: `skills/cyber-threat-intel/spec.yaml` -> `skill.version`):
 

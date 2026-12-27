@@ -337,7 +337,7 @@ async def test_osv_looks_up_the_highest_epss_cves_within_its_cap(monkeypatch):
     class CapturingOSV:
         async def enrich(self, cves):
             captured["ids"] = list(cves)
-            return {"enrichments": [], "source": "OSV.dev", "record_count": 0,
+            return {"enrichments": [], "source": "OSV", "record_count": 0,
                     "found": [], "not_found": list(cves), "failed": []}
 
     monkeypatch.setattr(prefetch_feeds, "OSVAdapter", CapturingOSV)

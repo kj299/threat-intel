@@ -28,7 +28,9 @@ live feed access says so and contains no literal IOC values.
 [`scheduled-report.yml`](../.github/workflows/scheduled-report.yml) runs the
 skill against feed data a separate, credential-holding job has already fetched
 (see below — the agent has no MCP feed server), and **publishes the report to
-the run's summary page and its job log** — it is not committed. The job-log
+the run's summary page and its job log**, and as the `threat-intel-report`
+artifact, kept 30 days, which `report-delivery.yml` watches for — it is not
+committed. The job-log
 copy is the one an agent session can read back: the summary has no REST API,
 and direct artifact downloads (`gh run download`) hit a blob host sandboxed sessions cannot reach (the GitHub connector route worked on 2026-11-16; see below). It
 is printed with workflow commands suspended, because the text derives from
@@ -174,8 +176,8 @@ The job boundary is the point. Steps share a runner, so a "separate step" leaves
 the credential on the same machine as the agent — in a prior process, possibly
 in a file. Separate jobs get separate machines, so the agent's runner never
 holds a feed credential in any form at any moment. The script also refuses to
-write a payload containing any credential it holds, and the `prefetch` job is
-narrowed to `contents: read` since it only fetches and uploads.
+write a payload containing any credential it holds, and the `prefetch` job
+holds only `contents: read` since it only fetches and uploads.
 
 The agent no longer has the MCP feed server connected. Re-fetching from that job
 would produce a second, strictly worse picture — no credentials there, so every
@@ -437,6 +439,9 @@ schedule runs at **06:40 America/New_York**, before the separate 07:00 report.
 GitHub now supports an IANA `timezone` on `schedule`, including DST; see
 [official schedule documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
 Scheduled runs may be delayed or dropped, and only run from the default branch.
+They are delayed as a rule: of the 40 scheduled runs from 2026-11-16 to 2026-12-26,
+none started between 06:40 and 07:00, and the earliest in its own day started at
+08:47. Do not count on one for a 07:00 cutoff.
 (When this was written the cron existed only on a PR branch; it is on `main` now.)
 
 This producer has `contents: read`, no email or model step, a five-minute job
@@ -468,8 +473,9 @@ The daily runtime only needs read access:
    other verified sources. Never try to repair missing dispatch privileges by
    copying a token or a feed key into the daily runtime.
 
-The schedule was merged in #251 and scheduled runs have succeeded daily since
-2026-11-16, so the daily task's preferred lookup can point at this workflow. A
+The schedule was merged in #251 and every scheduled run since 2026-11-16 has
+succeeded, so the daily task's lookup can point at this workflow, though a run
+usually starts hours after a 07:00 report (see above). A
 green run is still not proof that ThreatFox answered: inspect the packet's source
 status. Confirm applicable commercial-use entitlement; HTTP success is not
 evidence of that entitlement.
