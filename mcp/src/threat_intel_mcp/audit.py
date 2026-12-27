@@ -13,6 +13,7 @@ import re
 
 from .secret_fields import SECRET_HEADERS
 from typing import Any
+from urllib.parse import quote, quote_plus
 
 logger = logging.getLogger("threat_intel_mcp.audit")
 
@@ -87,8 +88,26 @@ _SECRET_PATTERNS = [
 ]
 
 
+# The patterns above know a secret by its name. An operator's own feed can call its
+# key anything (`?auth=`, `X-Vendor-Id:`), so the values themselves are kept here, in
+# every spelling a URL gives them, and removed wherever they stand.
+_SECRET_VALUES: set[str] = set()
+
+
+def register_secret(value: str) -> None:
+    """Keep ``value`` out of every log line this module filters, from now on.
+
+    A value under four characters is left alone: replacing it would rewrite half
+    of every line, and nothing that short is a key.
+    """
+    if len(value) >= 4:
+        _SECRET_VALUES.update({value, quote(value, safe=""), quote_plus(value)})
+
+
 def redact_url(url: str) -> str:
     """Remove credential-bearing query parameters and auth schemes before logging."""
+    for value in sorted(_SECRET_VALUES, key=len, reverse=True):
+        url = url.replace(value, "[REDACTED]")
     url = re.sub(
         r"(?i)([\"'](?:" + "|".join(map(re.escape, SECRET_HEADERS))
         + r")[\"']\s*:\s*)([\"'])[^\"']*\2",

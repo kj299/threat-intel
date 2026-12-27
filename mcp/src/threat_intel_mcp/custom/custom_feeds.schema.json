@@ -1,0 +1,129 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "threat-intel-mcp custom feeds",
+  "description": "APIs an operator adds to threat-intel-mcp without writing code. Never put a key in this file: see docs/add-your-own-api.md.",
+  "type": "object",
+  "required": ["feeds"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "feeds": {"type": "array", "maxItems": 50, "items": {"$ref": "#/definitions/feed"}}
+  },
+  "definitions": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "where to find the value: a name, or names joined by dots (data.items), or . for the record itself"
+    },
+    "text": {"type": "string", "minLength": 1, "maxLength": 500, "description": "some text"},
+    "where": {"enum": ["query", "body"], "description": "where the value is sent; query for GET and body for POST unless set"},
+    "field": {
+      "type": ["string", "object"],
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "a path, or an object with path or always",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"$ref": "#/definitions/path"},
+        "always": {"type": ["string", "number"], "description": "a fixed value for every record"},
+        "map": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": ["string", "null"]},
+          "description": "the vendor's word to ours; null skips the record or field"
+        },
+        "high": {"type": "number", "description": "a number at or above this is High"},
+        "medium": {"type": "number", "description": "a number at or above this is Medium, and below it Low"},
+        "otherwise": {"type": "string", "description": "the value when the vendor gives none we can read"}
+      }
+    },
+    "feed": {
+      "type": "object",
+      "required": ["id", "name", "kind", "tier", "url", "auth", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{1,31}$",
+          "description": "2 to 32 lower-case letters, digits and underscores, starting with a letter"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._()&/+-]{1,63}$",
+          "description": "2 to 64 letters, digits, spaces and . _ ( ) & / + -"
+        },
+        "kind": {"enum": ["iocs", "cves", "lookup"]},
+        "tier": {"type": "integer", "minimum": 1, "maximum": 9, "description": "a whole number from 1 to 9, from the skill's source matrix"},
+        "enabled": {"type": "boolean", "description": "true or false"},
+        "url": {"type": "string", "minLength": 9, "maxLength": 1000, "description": "an https address"},
+        "method": {"enum": ["GET", "POST"]},
+        "headers": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/definitions/text"},
+          "description": "headers sent with every request, none of them a key"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": {"type": ["string", "number", "boolean"]},
+          "description": "query parameters sent with every request, none of them a key"
+        },
+        "body": {"type": "object", "description": "the JSON body of a POST"},
+        "auth": {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"enum": ["none", "bearer", "header", "query", "basic", "oauth2"]},
+            "header": {"type": "string", "pattern": "^[A-Za-z0-9-]{1,64}$", "description": "a header name"},
+            "prefix": {"type": "string", "maxLength": 32, "description": "text put before the key, such as Token"},
+            "param": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "a query parameter name"},
+            "token_url": {"type": "string", "minLength": 9, "maxLength": 1000, "description": "an https address"},
+            "scope": {"$ref": "#/definitions/text"},
+            "send_as": {"enum": ["body", "basic"]}
+          }
+        },
+        "time": {
+          "type": "object",
+          "required": ["param", "format"],
+          "additionalProperties": false,
+          "properties": {
+            "param": {"$ref": "#/definitions/path"},
+            "format": {"enum": ["iso", "date", "epoch", "epoch_ms", "hours", "days"]},
+            "template": {"type": "string", "pattern": "\\{since\\}", "maxLength": 300, "description": "text containing {since}"},
+            "in": {"$ref": "#/definitions/where"},
+            "max_days": {"type": "integer", "minimum": 1, "maximum": 36500, "description": "a whole number of days, 1 or more"}
+          }
+        },
+        "paging": {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"enum": ["page", "offset", "cursor", "next_url"]},
+            "param": {"$ref": "#/definitions/path"},
+            "path": {"$ref": "#/definitions/path"},
+            "more": {"$ref": "#/definitions/path"},
+            "total": {"$ref": "#/definitions/path"},
+            "start": {"type": "integer", "minimum": 0, "description": "a whole number, 0 or more"},
+            "size": {"type": "integer", "minimum": 1, "description": "the number of records in a full page"},
+            "in": {"$ref": "#/definitions/where"},
+            "max_pages": {"type": "integer", "minimum": 1, "maximum": 100, "description": "a whole number from 1 to 100"}
+          }
+        },
+        "format": {"enum": ["json", "csv", "lines", "stix"]},
+        "delimiter": {"type": "string", "minLength": 1, "maxLength": 1, "description": "one character"},
+        "records": {"$ref": "#/definitions/path"},
+        "fields": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/definitions/field"}},
+        "indicator_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"enum": ["IPv4", "IPv6", "Domain", "URL", "MD5", "SHA1", "SHA256", "CVE"]}
+        },
+        "max_lookups": {"type": "integer", "minimum": 1, "maximum": 500, "description": "a whole number from 1 to 500"},
+        "delay_seconds": {"type": "number", "minimum": 0, "maximum": 60, "description": "a number from 0 to 60"},
+        "cache_minutes": {"type": "integer", "minimum": 0, "maximum": 1440, "description": "a whole number from 0 to 1440"}
+      }
+    }
+  }
+}

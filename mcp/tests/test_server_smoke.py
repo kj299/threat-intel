@@ -579,4 +579,7 @@ def test_every_registered_tool_is_exposed_by_the_server():
         "fetch_all_iocs",
         "fetch_all_cves",
         "list_available_feeds",
+        # An operator's own APIs; tests/test_custom_feeds.py covers both.
+        "custom_fetch_feed",
+        "custom_enrich_indicators",
     }

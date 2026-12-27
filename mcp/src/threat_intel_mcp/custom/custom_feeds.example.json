@@ -1,0 +1,70 @@
+{
+  "feeds": [
+    {
+      "id": "vendor_feed",
+      "name": "Vendor Threat Feed",
+      "kind": "iocs",
+      "tier": 2,
+      "url": "https://api.vendor.example/v1/indicators",
+      "auth": {"type": "header", "header": "X-Api-Key"},
+      "params": {"limit": 500},
+      "time": {"param": "updated_since", "format": "iso", "max_days": 30},
+      "paging": {"type": "cursor", "param": "cursor", "path": "meta.next_cursor", "max_pages": 5},
+      "records": "data",
+      "fields": {
+        "value": "indicator",
+        "type": {"path": "type", "map": {"ip": "auto", "domain": "Domain", "url": "URL", "sha256": null}},
+        "confidence": {"path": "score", "high": 80, "medium": 50},
+        "last_seen": "last_seen",
+        "associated_threat": "malware.family",
+        "tags": "tags",
+        "tlp": {"always": "AMBER"}
+      }
+    },
+    {
+      "id": "vendor_taxii",
+      "name": "Vendor TAXII Collection",
+      "kind": "iocs",
+      "tier": 2,
+      "url": "https://taxii.vendor.example/api1/collections/COLLECTION-ID/objects/",
+      "auth": {"type": "basic"},
+      "headers": {"Accept": "application/taxii+json;version=2.1"},
+      "params": {"match[type]": "indicator"},
+      "time": {"param": "added_after", "format": "iso"},
+      "paging": {"type": "cursor", "param": "next", "path": "next", "more": "more"},
+      "format": "stix",
+      "fields": {
+        "confidence": {"path": "confidence", "high": 80, "medium": 40, "otherwise": "Low"}
+      }
+    },
+    {
+      "id": "vendor_cves",
+      "name": "Vendor Exploited CVEs",
+      "kind": "cves",
+      "tier": 1,
+      "url": "https://api.vendor.example/v1/vulnerabilities",
+      "auth": {"type": "oauth2", "token_url": "https://api.vendor.example/oauth2/token"},
+      "paging": {"type": "offset", "param": "offset", "size": 100},
+      "params": {"limit": 100},
+      "records": "resources",
+      "fields": {
+        "cve_id": "cve",
+        "cvss_score": "cvss.base_score",
+        "exploit_status": {"path": "exploited", "map": {"true": "known_exploited", "false": "unknown"}},
+        "published": "published"
+      }
+    },
+    {
+      "id": "vendor_lookup",
+      "name": "Vendor Reputation",
+      "kind": "lookup",
+      "tier": 3,
+      "url": "https://api.vendor.example/v1/reputation/{indicator}",
+      "auth": {"type": "bearer"},
+      "indicator_types": ["IPv4", "IPv6", "Domain"],
+      "max_lookups": 25,
+      "delay_seconds": 1,
+      "fields": {"verdict": "verdict", "score": "risk.score", "categories": "categories"}
+    }
+  ]
+}

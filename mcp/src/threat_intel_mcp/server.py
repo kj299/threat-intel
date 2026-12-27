@@ -15,6 +15,7 @@ or QFEEDS_API_KEY / ABUSEIPDB_API_KEY / VIRUSTOTAL_API_KEY / OTX_API_KEY / SHODA
 GREYNOISE_API_KEY / ANYRUN_API_KEY / INTEL471_EMAIL + INTEL471_API_KEY /
 CENSYS_API_ID + CENSYS_API_SECRET / VULNCHECK_API_KEY / NVD_API_KEY (optional) /
 ABUSECH_AUTH_KEY / PULSEDIVE_API_KEY for env-var mode.
+An operator's own APIs: a settings file named by THREAT_INTEL_CUSTOM_FEEDS (docs/add-your-own-api.md).
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ from typing import Any
 # mcp 2.0.0 removed mcp.server.fastmcp; MCPServer is the successor and keeps
 # a compatible .tool() decorator and .run() (stdio remains the default).
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from . import __version__
-from .adapters.base import AccountLimitError
+from .adapters.base import AccountLimitError, UpstreamFormatError, parse_time_range
 from .adapters.abuseipdb import AbuseIPDBAdapter
 from .adapters.cisa_kev import CISAKEVAdapter, FEED_TYPES as CISA_KEV_FEED_TYPES
 from .adapters.nvd import NVDAdapter, FEED_TYPES as NVD_FEED_TYPES
@@ -57,7 +59,9 @@ from .adapters.vulncheck import (
     VulnCheckAdapter,
     FEED_TYPES as VULNCHECK_FEED_TYPES,
 )
-from .audit import log_tool_call
+from .audit import log_tool_call, redact_url
+from .custom import load_custom_feeds
+from .custom.adapter import CustomFeedError
 from .fanout import FeedSource, fan_out
 from .normalize import finalize_iocs
 from .resilience import CircuitBreaker
@@ -100,6 +104,10 @@ mcp = MCPServer(
         "Use fetch_all_iocs to query every IOC feed at once (concurrent, "
         "with per-source circuit breakers and merged deduplication), or call an "
         "individual feed tool for a single source. "
+        "An operator can add their own APIs: list_available_feeds shows them under "
+        "custom_feeds, with any that are set up wrongly under custom_feed_errors. "
+        "The fetch_all tools include their feeds, custom_fetch_feed calls one of "
+        "them, and custom_enrich_indicators looks up indicators you already hold. "
         "After calling a feed tool, pass the returned iocs array as context and set "
         "skill_input.feed_integrations in the threat-intel skill output so the "
         "Coverage Ledger (Appendix A) correctly marks the source as consulted."
@@ -199,6 +207,38 @@ _VULN_SOURCES = [
         _vulncheck, _vulncheck.tier, "VulnCheck KEV", CircuitBreaker("VulnCheck KEV"), _CONFIG_ERRORS
     ),
 ]
+
+
+def builtin_names() -> list[str]:
+    """The names no operator's feed may take: the ledger would not tell them apart."""
+    return [s.name for s in [*_FEED_SOURCES, *_VULN_SOURCES, _virustotal, _epss, _osv]]
+
+
+# The operator's own APIs. Kept apart from the two registries above, which are the
+# feeds this project ships, tests and vets; the fetch_all tools query both.
+_custom = load_custom_feeds(
+    _credentials,
+    reserved_names=builtin_names(),
+    no_retry_on=_CONFIG_ERRORS,
+)
+for _problem in _custom.errors:
+    logger.warning("Custom feed left out: %s", _problem)
+
+
+class CallerError(ToolError, ValueError):
+    """The caller's own mistake, in words the caller gets to read.
+
+    The MCP library passes on the message of a ``ToolError`` alone. For anything
+    else a client is told only that the tool failed, which leaves the operator of
+    a feed they set up themselves with nothing to correct.
+    """
+
+
+def _with_custom_errors(result: dict[str, Any]) -> dict[str, Any]:
+    """Say in the result that a feed the operator set up is not in it."""
+    if _custom.errors:
+        result["custom_feed_errors"] = _custom.errors
+    return result
 
 
 def _degraded_vuln_result(
@@ -1231,8 +1271,8 @@ async def fetch_all_iocs(time_range: str = "7d") -> dict[str, Any]:
 
     Queries every IOC feed (Q-Feeds, AbuseIPDB, AlienVault OTX, Shodan,
     GreyNoise, ANY.RUN, Intel 471, Censys, ThreatFox, OpenPhish, URLhaus,
-    Feodo Tracker, Pulsedive) at the same time; a feed without its credential
-    degrades rather than being skipped. It
+    Feodo Tracker, Pulsedive) and every indicator feed the operator added, at the
+    same time; a feed without its credential degrades rather than being skipped. It
     schema-validates and deduplicates each source, then merges everything into a
     single deduplicated ioc_network array (cross-source duplicates collapse to the
     highest-confidence copy). Each source is guarded by its own circuit breaker and
@@ -1260,7 +1300,7 @@ async def fetch_all_iocs(time_range: str = "7d") -> dict[str, Any]:
            Coverage Ledger marks each consulted source correctly; degraded
            sources map to "unverified".
     """
-    result = await fan_out(_FEED_SOURCES, time_range=time_range)
+    result = await fan_out([*_FEED_SOURCES, *_custom.ioc_sources], time_range=time_range)
 
     degraded = result["sources_degraded"]
     log_tool_call(
@@ -1273,7 +1313,7 @@ async def fetch_all_iocs(time_range: str = "7d") -> dict[str, Any]:
             f"degraded sources: {[d['source'] for d in degraded]}" if degraded else None
         ),
     )
-    return result
+    return _with_custom_errors(result)
 
 
 @mcp.tool()
@@ -1495,7 +1535,8 @@ async def nvd_fetch_cves(
 async def fetch_all_cves(time_range: str = "7d") -> dict[str, Any]:
     """Fetch and merge CVE records from ALL vulnerability feeds concurrently (Tier 1).
 
-    Queries the CVE feeds (CISA KEV, NVD, VulnCheck KEV) at the same time,
+    Queries the CVE feeds (CISA KEV, NVD, VulnCheck KEV), and any the operator
+    added, at the same time,
     sanitises/validates/deduplicates each source, then merges everything into a
     single set de-duplicated by CVE ID (a CVE present in more than one keeps the
     highest-CVSS copy and gains a corroborated-by tag plus KEV's
@@ -1524,7 +1565,7 @@ async def fetch_all_cves(time_range: str = "7d") -> dict[str, Any]:
            Coverage Ledger marks each consulted source correctly; degraded
            sources map to "unverified".
     """
-    result = await fan_out_vulns(_VULN_SOURCES, time_range=time_range)
+    result = await fan_out_vulns([*_VULN_SOURCES, *_custom.vuln_sources], time_range=time_range)
 
     degraded = result["sources_degraded"]
     log_tool_call(
@@ -1537,6 +1578,79 @@ async def fetch_all_cves(time_range: str = "7d") -> dict[str, Any]:
             f"degraded sources: {[d['source'] for d in degraded]}" if degraded else None
         ),
     )
+    return _with_custom_errors(result)
+
+
+@mcp.tool()
+async def custom_fetch_feed(feed: str, time_range: str = "7d") -> dict[str, Any]:
+    """Fetch one feed the operator added from their own API or subscription.
+
+    fetch_all_iocs and fetch_all_cves already include these feeds; use this for
+    one on its own. list_available_feeds shows what is set up, under custom_feeds.
+    The operator chose the source and its tier: this project has not vetted either.
+
+    Args:
+        feed: The feed's id or name, from list_available_feeds.
+        time_range: Lookback window (e.g. "24h", "7d", "3w", "6mo"). A feed whose
+            sends_time_range is false returns its current list whatever is asked.
+
+    Returns:
+        dict with keys: iocs or vulns (by the feed's kind), record_count,
+        retrieved_at, latency_ms, sources_consulted, sources_degraded,
+        per_source, and coverage_ledger (ready for Appendix A).
+    """
+    try:
+        source = _custom.source(feed)
+        if "time" in source.adapter.cfg:
+            parse_time_range(time_range)
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
+    if isinstance(source, VulnFeedSource):
+        return await fan_out_vulns([source], time_range=time_range)
+    return await fan_out([source], time_range=time_range)
+
+
+@mcp.tool()
+async def custom_enrich_indicators(feed: str, indicators: list[str]) -> dict[str, Any]:
+    """Look up indicators you already hold in an API the operator added.
+
+    Like virustotal_enrich_iocs, this discovers nothing, and each indicator is one
+    request against the operator's quota: ask about the ones that matter most.
+    Every indicator is sent to the vendor, so do not send internal names or
+    addresses. IPs, domains, URLs, file hashes and CVE IDs are recognised; a
+    lookup may take only some of them (indicator_types).
+
+    Args:
+        feed: The lookup's id or name, from list_available_feeds.
+        indicators: Values to look up. The lookup's own limit applies, and
+            not_looked_up names every indicator it did not reach.
+
+    Returns:
+        dict with keys: results (indicator, type, source, found, details),
+        source, tier, retrieved_at, record_count, latency_ms, selected_from,
+        not_looked_up, unsupported, partial_failure, coverage_ledger_entry.
+        Record the source only for the indicators looked up (R4).
+    """
+    try:
+        lookup = _custom.lookup(feed)
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
+    if not indicators:
+        raise CallerError("indicators is empty")
+    try:
+        result = await lookup.lookup(indicators)
+    except Exception as exc:
+        # Every message these raise is written here, without vendor text or keys.
+        known = isinstance(exc, (CredentialError, AccountLimitError, CustomFeedError, UpstreamFormatError))
+        logger.warning("Custom lookup %s failed: %s", lookup.name, type(exc).__name__)
+        result = {
+            "results": [], "source": lookup.name, "tier": lookup.tier, "retrieved_at": "",
+            "record_count": 0, "latency_ms": 0.0, "selected_from": len(indicators),
+            "not_looked_up": list(indicators), "unsupported": [], "partial_failure": ["*"],
+            "error": redact_url(str(exc)) if known else f"lookup failed: {type(exc).__name__}",
+        }
+    status = "unverified" if not result["results"] else "partial" if result["partial_failure"] else "consulted"
+    result["coverage_ledger_entry"] = {"tier": lookup.tier, "source": lookup.name, "status": status}
     return result
 
 
@@ -1546,7 +1660,9 @@ async def list_available_feeds() -> dict[str, Any]:
 
     Returns each feed's name, tier, supported feed_types, whether credentials are
     currently configured, and an ``integration_status`` block (how and when the
-    feed was last verified, and its known limitation).
+    feed was last verified, and its known limitation). APIs the operator added are
+    under ``custom_feeds``; ones left out for a mistake in their settings are named
+    in ``custom_feed_errors``.
     """
     qfeeds_cred_ok = True
     try:
@@ -1839,7 +1955,9 @@ async def list_available_feeds() -> dict[str, Any]:
     }
 
     from .feed_status import annotate_discovery
-    return annotate_discovery(result)
+    result = annotate_discovery(result)
+    result["custom_feeds"] = _custom.describe()
+    return _with_custom_errors(result)
 
 
 def main() -> None:

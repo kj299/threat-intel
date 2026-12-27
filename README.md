@@ -91,6 +91,7 @@ threat-intel/
 |   +-- architecture.md                               # Mermaid data-flow diagram
 |   +-- report-runbook.md                             # generating reports; the staleness alarm
 |   +-- report-runbook-windows.md                     # the same walkthrough for Windows PowerShell 5.1
+|   +-- add-your-own-api.md                           # connect your own paid API with a settings file, no code
 |   +-- protocol-adapters.md                          # bring-your-own-endpoint transports (gRPC/MQTT/WS/GraphQL/ZMQ)
 |   +-- feed-operations.md                            # per-feed access states, evidence and what still needs verifying
 |   +-- daily-briefing-manifest.md                    # the manual all-feed daily handoff: contract, limits, gaps
@@ -156,7 +157,7 @@ threat-intel/
     +-- constraints-dev.txt                          # pinned dev dependency set CI installs against
     +-- .env.example                                 # every credential env var, with placeholders only
     +-- src/threat_intel_mcp/
-    |   +-- server.py                                # MCPServer entry point (22 tools)
+    |   +-- server.py                                # MCPServer entry point (24 tools)
     |   +-- __main__.py                              # python -m threat_intel_mcp entry point
     |   +-- audit.py                                 # structured audit logging + secret redaction
     |   +-- fanout.py                                # fetch_all_iocs: concurrent multi-source IOC merge
@@ -193,6 +194,12 @@ threat-intel/
     |   |   +-- cisa_kev.py                          # CISA KEV catalog adapter (public JSON, no key)
     |   |   +-- nvd.py                               # NIST NVD 2.0 CVE adapter (key optional)
     |   |   +-- vulncheck.py                         # VulnCheck KEV CVE adapter (key required)
+    |   +-- custom/                                  # the operator's own APIs, from a settings file (docs/add-your-own-api.md)
+    |   |   +-- config.py                            # reads and checks the file; what a file can and cannot do
+    |   |   +-- adapter.py                           # calls the API: sign-in, paging, field mapping, lookups
+    |   |   +-- __main__.py                          # python -m threat_intel_mcp.custom example | check | try
+    |   |   +-- custom_feeds.schema.json             # the settings file's schema
+    |   |   +-- custom_feeds.example.json            # one feed of each kind to start from
     |   +-- transports/
     |   |   +-- base.py                              # ProtocolAdapter: bring-your-own-endpoint base
     |   |   +-- misp_zmq.py                          # MISP ZeroMQ subscriber (first concrete subclass)
@@ -249,7 +256,9 @@ Three properties are worth knowing before you run it. Each is explained in full 
 
 The `mcp/` directory contains `threat-intel-mcp`, an [MCP](https://modelcontextprotocol.io/) server that gives Claude Code live access to threat intelligence feeds. It is the runtime counterpart to the prompt skill — the skill structures the analysis; the MCP server fetches real indicators.
 
-**Current (v0.15.0):** 13 IOC feed adapters — Q-Feeds, AbuseIPDB, AlienVault OTX, Shodan, GreyNoise, ANY.RUN, Intel 471, Censys, URLhaus, Pulsedive, ThreatFox, and two that need **no key**: Feodo Tracker (which uses the abuse.ch key when it is set) and the OpenPhish Community phishing feed. The three abuse.ch adapters — ThreatFox, URLhaus and Feodo Tracker — share **one `ABUSECH_AUTH_KEY`** (required for ThreatFox and URLhaus; provider subscription/usage terms apply); 3 Tier 1 CVE feeds — CISA KEV, NVD and VulnCheck KEV — via a CVE-keyed vulnerability-output path; and 3 **enrichment** sources, which score things you already hold rather than discovering any (so none is part of `fetch_all_iocs`/`fetch_all_cves`): VirusTotal for indicators, plus the keyless EPSS (exploitation probability per CVE) and OSV.dev (which open-source packages a CVE affects, and what fixes it). 22 MCP tools: `fetch_all_iocs` / `fetch_all_cves` concurrent fan-out with per-source circuit breakers, 16 single-feed tools, 3 enrichment tools, and `list_available_feeds`.
+**Current (v0.15.0):** 13 IOC feed adapters — Q-Feeds, AbuseIPDB, AlienVault OTX, Shodan, GreyNoise, ANY.RUN, Intel 471, Censys, URLhaus, Pulsedive, ThreatFox, and two that need **no key**: Feodo Tracker (which uses the abuse.ch key when it is set) and the OpenPhish Community phishing feed. The three abuse.ch adapters — ThreatFox, URLhaus and Feodo Tracker — share **one `ABUSECH_AUTH_KEY`** (required for ThreatFox and URLhaus; provider subscription/usage terms apply); 3 Tier 1 CVE feeds — CISA KEV, NVD and VulnCheck KEV — via a CVE-keyed vulnerability-output path; and 3 **enrichment** sources, which score things you already hold rather than discovering any (so none is part of `fetch_all_iocs`/`fetch_all_cves`): VirusTotal for indicators, plus the keyless EPSS (exploitation probability per CVE) and OSV.dev (which open-source packages a CVE affects, and what fixes it). 24 MCP tools: `fetch_all_iocs` / `fetch_all_cves` concurrent fan-out with per-source circuit breakers, 16 single-feed tools, 3 enrichment tools, two for APIs you add yourself, and `list_available_feeds`.
+
+**Have a paid API of your own?** Connect it with a settings file and no code: see [Add your own API](docs/add-your-own-api.md).
 
 Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and a self-contained executive HTML renderer (`python -m threat_intel_mcp.render`).
 
@@ -301,7 +310,7 @@ Configure in Claude Code (`claude mcp add -s project` writes this to the project
 }
 ```
 
-Tools exposed — IOC feeds: `fetch_all_iocs` (all IOC feeds concurrently, merged + deduplicated), `qfeeds_fetch_iocs`, `abuseipdb_fetch_blocklist`, `otx_fetch_iocs`, `shodan_fetch_iocs`, `greynoise_fetch_iocs`, `anyrun_fetch_iocs`, `intel471_fetch_iocs`, `censys_fetch_iocs`, `threatfox_fetch_iocs`, `openphish_fetch_iocs`, `urlhaus_fetch_iocs`, `feodo_fetch_iocs`, `pulsedive_fetch_iocs`; CVE feeds: `fetch_all_cves` (CISA KEV + NVD + VulnCheck KEV, merged + deduplicated by CVE ID), `cisa_kev_fetch_cves`, `nvd_fetch_cves`, `vulncheck_fetch_cves`; enrichment — these take what you already hold and score it, so none of them discovers anything or joins a fan-out: `virustotal_enrich_iocs` (indicators → verdicts), `epss_enrich_cves` (CVEs → exploitation probability), `osv_enrich_cves` (CVEs → affected packages and fixed versions); plus `list_available_feeds`.
+Tools exposed — IOC feeds: `fetch_all_iocs` (all IOC feeds concurrently, merged + deduplicated), `qfeeds_fetch_iocs`, `abuseipdb_fetch_blocklist`, `otx_fetch_iocs`, `shodan_fetch_iocs`, `greynoise_fetch_iocs`, `anyrun_fetch_iocs`, `intel471_fetch_iocs`, `censys_fetch_iocs`, `threatfox_fetch_iocs`, `openphish_fetch_iocs`, `urlhaus_fetch_iocs`, `feodo_fetch_iocs`, `pulsedive_fetch_iocs`; CVE feeds: `fetch_all_cves` (CISA KEV + NVD + VulnCheck KEV, merged + deduplicated by CVE ID), `cisa_kev_fetch_cves`, `nvd_fetch_cves`, `vulncheck_fetch_cves`; enrichment — these take what you already hold and score it, so none of them discovers anything or joins a fan-out: `virustotal_enrich_iocs` (indicators → verdicts), `epss_enrich_cves` (CVEs → exploitation probability), `osv_enrich_cves` (CVEs → affected packages and fixed versions); [your own APIs](docs/add-your-own-api.md): `custom_fetch_feed` (one of your feeds; the fetch-all tools include them) and `custom_enrich_indicators` (your own lookups); plus `list_available_feeds`.
 
 See [`mcp/README.md`](mcp/README.md) for full setup, Vault credentials, and feed-specific details — including a step-by-step [worked example of implementing a paid-subscription feed adapter](mcp/README.md#implementing-a-paid-subscription-feed-adapter), with a table of subscription sources and their official API-documentation portals.
 
