@@ -93,6 +93,20 @@ def items(*values):
 
 
 @pytest.fixture(autouse=True)
+def _logging_put_back():
+    """The setup command quietens logging for its whole process, which here is
+    every other test's process too."""
+    root = logging.getLogger()
+    level, handlers = root.level, root.handlers[:]
+    filters = {handler: handler.filters[:] for handler in handlers}
+    yield
+    root.setLevel(level)
+    root.handlers[:] = handlers
+    for handler, kept in filters.items():
+        handler.filters[:] = kept
+
+
+@pytest.fixture(autouse=True)
 def _forget_secrets():
     before = set(audit._SECRET_VALUES)
     yield
