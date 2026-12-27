@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -36,7 +35,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, capped_note, guard_parsed, parse_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +48,6 @@ DEFAULT_FEED_TYPES = list(FEED_TYPES.keys())
 CACHE_TTL_SECONDS = 3600
 PAGE_COUNT = 100
 MAX_PAGES = 3
-
-_RANGE_RE = re.compile(r"(\d+)\s*([dh])", re.IGNORECASE)
 
 
 def _confidence(raw: Any) -> str:
@@ -70,15 +67,6 @@ def _epoch_ms_to_rfc3339(ms: Any) -> str | None:
     if seconds <= 0:
         return None
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
-
-
-def _window(time_range: str) -> timedelta | None:
-    """The length of an ``Nd`` or ``Nh`` time_range, or None for any other unit."""
-    m = _RANGE_RE.fullmatch(time_range.strip())
-    if not m:
-        return None
-    count = int(m[1])
-    return timedelta(hours=count) if m[2].lower() == "h" else timedelta(days=count)
 
 
 def _last_updated_from(window: timedelta) -> int:
@@ -139,9 +127,9 @@ class Intel471Adapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        # Keyed by the window's length (None: no bound sent), because
-        # `lastUpdatedFrom` decides what the stream returns.
-        self._cache: dict[timedelta | None, tuple[list[dict[str, Any]], float]] = {}
+        # Keyed by the window's length, because `lastUpdatedFrom` decides what
+        # the stream returns.
+        self._cache: dict[timedelta, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, email: str, api_key: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -168,12 +156,14 @@ class Intel471Adapter:
                 f"Unknown feed_type(s): {unknown}. Valid: {list(FEED_TYPES.keys())}"
             )
 
+        window = parse_time_range(time_range)
+
         email = self._credentials.get("intel471", "email")
         api_key = self._credentials.get("intel471", "api_key")  # fail fast
 
         t_start = time.monotonic()
         try:
-            iocs = await self._fetch_stream(email, api_key, time_range)
+            iocs, notes = await self._fetch_stream(email, api_key, window)
         except Exception as exc:
             log_tool_call(
                 "intel471_fetch_iocs",
@@ -191,7 +181,8 @@ class Intel471Adapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(iocs),
             latency_ms=latency_ms,
-            status="ok",
+            status="partial" if notes else "ok",
+            error="; ".join(notes) or None,
         )
         return FetchResult(
             iocs=iocs,
@@ -201,25 +192,25 @@ class Intel471Adapter:
             record_count=len(iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=["malware_indicators"],
-            partial_failure=[],
+            partial_failure=notes,
         )
 
     async def _fetch_stream(
-        self, email: str, api_key: str, time_range: str
-    ) -> list[dict[str, Any]]:
+        self, email: str, api_key: str, window: timedelta
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Fetch up to MAX_PAGES of the indicators stream, using the cache."""
-        window = _window(time_range)
         now = time.monotonic()
         cached = self._cache.get(window)
         if cached is not None:
-            cached_iocs, expiry = cached
+            cached_iocs, cached_notes, expiry = cached
             if now < expiry:
                 logger.debug("Cache hit: intel471 records=%d", len(cached_iocs))
-                return cached_iocs
+                return cached_iocs, cached_notes
 
-        base_params: dict[str, Any] = {"count": PAGE_COUNT}
-        if window is not None:
-            base_params["lastUpdatedFrom"] = _last_updated_from(window)
+        base_params: dict[str, Any] = {
+            "count": PAGE_COUNT,
+            "lastUpdatedFrom": _last_updated_from(window),
+        }
 
         iocs: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -228,6 +219,7 @@ class Intel471Adapter:
         envelope_found = False
         seen = 0
         understood = 0
+        notes: list[str] = []
         async with self._make_client(email, api_key) as client:
             for _page in range(MAX_PAGES):
                 params = dict(base_params)
@@ -253,6 +245,8 @@ class Intel471Adapter:
                 cursor = body.get("cursorNext")
                 if not cursor or len(indicators) < PAGE_COUNT:
                     break
+            else:
+                notes.append(capped_note("Intel 471", seen, MAX_PAGES))
 
         guard_parsed(
             "Intel 471",
@@ -262,6 +256,6 @@ class Intel471Adapter:
             items_understood=understood,
         )
 
-        self._cache[window] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[window] = (iocs, notes, now + CACHE_TTL_SECONDS)
         logger.info("Intel 471 cached: records=%d", len(iocs))
-        return iocs
+        return iocs, notes

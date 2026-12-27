@@ -544,8 +544,9 @@ async def otx_fetch_iocs(
     De-duplicated and schema-validated before return.
 
     Args:
-        time_range: Lookback window, e.g. "7d" or "24h". OTX is queried with
-            modified_since = now - time_range.
+        time_range: Lookback window, e.g. "24h", "7d", "3w" or "6mo". OTX is
+            queried with modified_since = now - time_range; more pulses than
+            the page limit reads are reported in partial_failure.
         feed_types: Accepted for interface compatibility; OTX does not segment
             by feed type. Pass None or omit.
 
@@ -697,9 +698,10 @@ async def greynoise_fetch_iocs(
     (env-var mode) or the Vault path ``greynoise/api_key``.
 
     Args:
-        time_range: Lookback window (e.g. "7d"); folded into the GNQL query as a
-            last_seen filter when expressed in days or hours. Fewer than 24
-            hours are widened to 24, GreyNoise's minimum on a standard plan.
+        time_range: Lookback window (e.g. "24h", "7d", "3w", "6mo"); folded into
+            the GNQL query as a last_seen filter. Fewer than 24 hours are widened
+            to 24, GreyNoise's minimum on a standard plan. The page limit makes
+            the result a sample, which partial_failure says.
         feed_types: Feed types to fetch. Defaults to all available types.
             Available: malicious_scanners.
 
@@ -820,8 +822,9 @@ async def intel471_fetch_iocs(
     (HTTP Basic). Maps IP and URL indicators; file hashes are skipped.
 
     Args:
-        time_range: Lookback window in days or hours (e.g. "7d", "24h"), sent as
-            the start time of the indicators' last update.
+        time_range: Lookback window (e.g. "24h", "7d", "3w", "6mo"), sent as the
+            start time of the indicators' last update. More indicators than the
+            page limit reads are reported in partial_failure.
         feed_types: Feed types to fetch. Defaults to all available types.
             Available: malware_indicators.
 
@@ -926,7 +929,7 @@ async def threatfox_fetch_iocs(
     follow normalization. The action field is advisory, not automatic enforcement.
 
     Args:
-        time_range: Positive integer with m/h/d/w units. Filter on UTC first_seen;
+        time_range: Positive integer with m/h/d/w/mo units. Filter on UTC first_seen;
             API lookback capped at 7 days, with longer requests marked partial.
         feed_types: Available: recent_iocs.
 
@@ -1427,9 +1430,11 @@ async def nvd_fetch_cves(
     NVD_API_KEY (or Vault path ``nvd/api_key``) for the higher limit.
 
     Args:
-        time_range: Lookback window (e.g. "7d", "24h") mapped to NVD's
-            lastModStartDate/lastModEndDate. Capped at NVD's 120-day maximum
-            window; sub-day windows round up to one day.
+        time_range: Lookback window (e.g. "24h", "7d", "3w", "6mo") mapped to
+            NVD's lastModStartDate/lastModEndDate, in whole days, rounded up. A
+            window over NVD's 120-day maximum is cut to it, and one with more
+            CVEs than the page limit reads is cut short; partial_failure says
+            which.
         feed_types: Defaults to all available. Available: recent_cves.
 
     Returns:

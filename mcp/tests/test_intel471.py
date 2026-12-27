@@ -65,7 +65,7 @@ class TestNormalize:
 
 class TestFetch:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("time_range", "hours"), [("7d", 168), ("24h", 24), ("6h", 6)])
+    @pytest.mark.parametrize(("time_range", "hours"), [("7d", 168), ("24h", 24), ("6h", 6), ("3w", 504), ("6mo", 4320)])
     async def test_the_window_is_sent_as_its_start_time(
         self, adapter, httpx_mock: HTTPXMock, time_range, hours
     ):
@@ -74,14 +74,6 @@ class TestFetch:
 
         sent = int(httpx_mock.get_requests()[0].url.params["lastUpdatedFrom"]) / 1000
         assert abs(time.time() - hours * 3600 - sent) < 60
-
-    @pytest.mark.asyncio
-    async def test_a_range_in_another_unit_sends_no_start_time(
-        self, adapter, httpx_mock: HTTPXMock
-    ):
-        httpx_mock.add_response(json={"indicators": []})
-        await adapter.fetch(time_range="all")
-        assert "lastUpdatedFrom" not in httpx_mock.get_requests()[0].url.params
 
     @pytest.mark.asyncio
     async def test_fetch_maps_network_indicators(self, adapter, httpx_mock: HTTPXMock):

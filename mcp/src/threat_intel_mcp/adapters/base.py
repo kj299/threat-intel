@@ -53,7 +53,9 @@ message: ThreatFox raises ``RuntimeError``, OSV ``UpstreamFormatError`` (a
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -143,6 +145,48 @@ def guard_parsed(
             "recognisable shape. The record layout has probably changed "
             "upstream. Refusing to report this as 0 records."
         )
+
+
+# The units the skill's own time_range takes (h, d, w, mo; see the schema's
+# pattern), plus minutes. A month is 30 days, as in the skill's 30d and 90d presets.
+_UNIT = {
+    "m": timedelta(minutes=1),
+    "h": timedelta(hours=1),
+    "d": timedelta(days=1),
+    "w": timedelta(weeks=1),
+    "mo": timedelta(days=30),
+}
+_TIME_RANGE_RE = re.compile(r"([1-9][0-9]*)\s*(mo|[mhdw])", re.IGNORECASE)
+
+
+def parse_time_range(time_range: str) -> timedelta:
+    """The length of a ``time_range`` such as ``24h``, ``7d``, ``3w`` or ``6mo``.
+
+    Every adapter that sends the window upstream reads it here. Each used to
+    read it for itself, and a unit one of them did not know was dropped, or
+    became seven days, without a word. Anything else is the caller's mistake:
+    ``ValueError``, case 1 of the taxonomy above.
+    """
+    match = _TIME_RANGE_RE.fullmatch(time_range.strip())
+    if match:
+        try:
+            return int(match[1]) * _UNIT[match[2].lower()]
+        except (OverflowError, ValueError):  # more time than Python can count
+            pass
+    raise ValueError(
+        f"Unrecognised time_range: {time_range[:40]!r}. Expected a positive whole number "
+        "and a unit: m (minutes), h, d, w or mo (30 days), e.g. '24h', '7d', '3w', '6mo'."
+    )
+
+
+def capped_note(source: str, kept: int, pages: int, total: object = None) -> str:
+    """The ``partial_failure`` line of a fetch that stopped at its page limit."""
+    known = isinstance(total, int) and not isinstance(total, bool) and total > kept
+    of = f" of {total:,}" if known else ""
+    return (
+        f"{source}: stopped at its limit of {pages} pages with {kept:,}{of} records "
+        "read; the rest of the time range is not covered"
+    )
 
 
 @runtime_checkable

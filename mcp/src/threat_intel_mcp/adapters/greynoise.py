@@ -30,9 +30,9 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-import re
+import math
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -40,7 +40,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, capped_note, guard_parsed, parse_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -61,25 +61,23 @@ CACHE_TTL_SECONDS = 3600
 PAGE_SIZE = 100
 MAX_PAGES = 3
 
-_RANGE_RE = re.compile(r"(\d+)\s*([dh])", re.IGNORECASE)
-
 # The shortest hour window GNQL takes on a standard plan: `last_seen:23h` is
 # refused with HTTP 400 (UNSUPPORTED_DATE_RESOLUTION).
 MIN_HOURS = 24
 
 
-def _time_range_to_gnql(time_range: str) -> str | None:
-    """Convert an ``Nd`` or ``Nh`` time_range into a GNQL ``last_seen`` filter.
+def _time_range_to_gnql(time_range: str) -> str:
+    """Convert a time_range into a GNQL ``last_seen`` filter.
 
-    Fewer hours than ``MIN_HOURS`` are widened to it, so the feed answers with
-    every host asked for and some older ones, not with an error. None for any
-    other unit.
+    A range in hours or minutes is sent in hours, which GreyNoise counts back
+    from the request; one in days, weeks or months is sent in days, which are
+    whole UTC days. Fewer hours than ``MIN_HOURS`` are widened to it, so the
+    feed answers with every host asked for and some older ones, not an error.
     """
-    m = _RANGE_RE.fullmatch(time_range.strip())
-    if not m:
-        return None
-    count, unit = int(m[1]), m[2].lower()
-    return f"last_seen:{max(count, MIN_HOURS) if unit == 'h' else count}{unit}"
+    window = parse_time_range(time_range)
+    if time_range.strip().lower().endswith(("h", "m")):
+        return f"last_seen:{max(MIN_HOURS, math.ceil(window / timedelta(hours=1)))}h"
+    return f"last_seen:{window.days}d"
 
 
 def _classification(record: dict[str, Any]) -> str | None:
@@ -166,7 +164,7 @@ class GreyNoiseAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
         api_key = self._credentials.get("greynoise", "api_key")
@@ -189,9 +187,9 @@ class GreyNoiseAdapter:
         """Fetch GreyNoise malicious-scanner IPs via GNQL.
 
         The ``time_range`` (e.g. "7d") is folded into the GNQL query as a
-        ``last_seen`` filter when it is expressed in days or hours (fewer than
-        24 hours are widened to 24, GreyNoise's minimum); otherwise it is
-        recorded for the Coverage Ledger but not forwarded.
+        ``last_seen`` filter; fewer than 24 hours are widened to 24, GreyNoise's
+        minimum. The page limit keeps this to a sample of the matching hosts,
+        which ``partial_failure`` says.
         """
         requested = feed_types or DEFAULT_FEED_TYPES
         unknown = [t for t in requested if t not in FEED_TYPES]
@@ -200,19 +198,24 @@ class GreyNoiseAdapter:
                 f"Unknown feed_type(s): {unknown}. Valid: {list(FEED_TYPES.keys())}"
             )
 
+        last_seen = _time_range_to_gnql(time_range)  # a caller error, before any request
+
         api_key = self._credentials.get("greynoise", "api_key")  # fail fast
 
         t_start = time.monotonic()
         all_iocs: list[dict[str, Any]] = []
         failed: list[str] = []
+        notes: list[str] = []
         last_exc: Exception | None = None
 
         async with self._make_client() as client:
             for feed_type in requested:
                 try:
-                    all_iocs.extend(
-                        await self._fetch_feed(client, api_key, feed_type, time_range)
+                    iocs, capped = await self._fetch_feed(
+                        client, api_key, f"{FEED_TYPES[feed_type]} {last_seen}", feed_type
                     )
+                    all_iocs.extend(iocs)
+                    notes.extend(capped)
                 except Exception as exc:
                     logger.warning(
                         "GreyNoise feed_type=%s fetch failed: %s",
@@ -241,8 +244,8 @@ class GreyNoiseAdapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(all_iocs),
             latency_ms=latency_ms,
-            status="partial" if failed else "ok",
-            error=f"failed feed_types: {failed}" if failed else None,
+            status="partial" if failed or notes else "ok",
+            error="; ".join([f"failed feed_types: {failed}"] * bool(failed) + notes) or None,
         )
 
         return FetchResult(
@@ -253,33 +256,28 @@ class GreyNoiseAdapter:
             record_count=len(all_iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=fetched,
-            partial_failure=failed,
+            partial_failure=failed + notes,
         )
 
     async def _fetch_feed(
         self,
         client: httpx.AsyncClient,
         api_key: str,
+        query: str,
         feed_type: str,
-        time_range: str,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Fetch up to MAX_PAGES of one GNQL feed, using the in-process cache."""
-        query = FEED_TYPES[feed_type]
-        last_seen_filter = _time_range_to_gnql(time_range)
-        if last_seen_filter:
-            query = f"{query} {last_seen_filter}"
-
         # Keyed by the whole query, which carries the window: one window's hosts do
         # not answer for another's.
         now = time.monotonic()
         cached = self._cache.get(query)
         if cached is not None:
-            cached_iocs, expiry = cached
+            cached_iocs, cached_notes, expiry = cached
             if now < expiry:
                 logger.debug(
                     "Cache hit: feed_type=%s records=%d", feed_type, len(cached_iocs)
                 )
-                return cached_iocs
+                return cached_iocs, cached_notes
 
         iocs: list[dict[str, Any]] = []
         scroll: str | None = None
@@ -289,6 +287,7 @@ class GreyNoiseAdapter:
         seen = 0
         understood = 0
 
+        notes: list[str] = []
         for _page in range(MAX_PAGES):
             params: dict[str, Any] = {
                 "query": query,
@@ -323,6 +322,8 @@ class GreyNoiseAdapter:
             scroll = body.get("scroll")
             if not scroll or body.get("complete") is True or len(data) < PAGE_SIZE:
                 break
+        else:
+            notes.append(capped_note("GreyNoise", seen, MAX_PAGES, body.get("count")))
 
         guard_parsed(
             "GreyNoise",
@@ -332,6 +333,6 @@ class GreyNoiseAdapter:
             items_understood=understood,
         )
 
-        self._cache[query] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[query] = (iocs, notes, now + CACHE_TTL_SECONDS)
         logger.info("GreyNoise cached: feed_type=%s records=%d", feed_type, len(iocs))
-        return iocs
+        return iocs, notes

@@ -90,15 +90,17 @@ class TestHelpers:
     def test_window_days_parses_days(self):
         assert _window_days("7d") == 7
 
-    def test_window_days_caps_at_120(self):
-        assert _window_days("365d") == 120
-
     def test_window_days_hours_round_up(self):
         assert _window_days("24h") == 1
         assert _window_days("25h") == 2
 
-    def test_window_days_default(self):
-        assert _window_days("garbage") == 7
+    def test_window_days_weeks_and_months(self):
+        assert _window_days("3w") == 21
+        assert _window_days("6mo") == 180
+
+    def test_a_range_it_cannot_read_is_an_error_not_a_week(self):
+        with pytest.raises(ValueError, match="time_range"):
+            _window_days("garbage")
 
     def test_extract_cvss_prefers_primary(self):
         score, severity, version = _extract_cvss(_ENTRY["cve"]["metrics"])
