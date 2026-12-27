@@ -77,9 +77,16 @@ class TestHelpers:
         assert _time_range_to_gnql("7d") == "last_seen:7d"
         assert _time_range_to_gnql("30d") == "last_seen:30d"
 
-    def test_time_range_to_gnql_non_days_is_none(self):
-        assert _time_range_to_gnql("12h") is None
+    def test_time_range_to_gnql_hours(self):
+        assert _time_range_to_gnql("24h") == "last_seen:24h"
+        assert _time_range_to_gnql("48H") == "last_seen:48h"
+
+    def test_fewer_hours_than_greynoise_takes_are_widened(self):
+        assert _time_range_to_gnql("12h") == "last_seen:24h"
+
+    def test_time_range_to_gnql_other_units_are_none(self):
         assert _time_range_to_gnql("all") is None
+        assert _time_range_to_gnql("24h\nclassification:benign") is None
 
     def test_to_rfc3339_promotes_bare_date(self):
         assert _to_rfc3339("2026-06-30") == "2026-06-30T00:00:00+00:00"
@@ -139,13 +146,13 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_time_range_folds_into_query(self, adapter, httpx_mock: HTTPXMock):
-        # A non-day range omits the last_seen filter entirely.
+        # A range in neither days nor hours omits the last_seen filter entirely.
         httpx_mock.add_response(
             url=_GNQL_URL,
             match_params=_params("classification:malicious"),
             json={"data": [], "complete": True},
         )
-        result = await adapter.fetch(time_range="12h")
+        result = await adapter.fetch(time_range="all")
         assert result.record_count == 0
 
     @pytest.mark.asyncio

@@ -423,7 +423,7 @@ Two of them are there because a live call disproved a belief, which is the best 
    repository secret) and keep the recording under the 4 MB ceiling `tests/test_vcr_harness.py`
    enforces. A feed whose key is not configured cannot be recorded (#169) — that is a known gap, not
    an exemption.
-10. **Test with `pytest-httpx`** — no live calls in CI. Mock the documented response, assert normalization, pagination stop, cache reuse, the total-failure `raise`, and (if the key is in the URL) that it never appears in `caplog`. See `tests/test_shodan.py` for the full set. Your new single-feed tool is covered by the parametrized malformed-body guard in `tests/test_server_smoke.py` once you add it to that file's tool lists, which its registration test forces you to do — that guard is what catches the "raised `ValueError` on a bad body" mistake.
+10. **Test with `pytest-httpx`** — no live calls in CI. Mock the documented response, assert normalization, pagination stop, cache reuse, the total-failure `raise`, and (if the key is in the URL) that it never appears in `caplog`. See `tests/test_shodan.py` for the full set. Your new single-feed tool is covered by the parametrized malformed-body guard in `tests/test_server_smoke.py` once you add it to that file's tool lists, which its registration test forces you to do — that guard is what catches the "raised `ValueError` on a bad body" mistake. If your request carries `time_range`, the cache key must carry it too: `tests/test_window_cache.py` reads every registered feed and fails when one window's cached records answer for another.
 
 ### API contract for each paid subscription source
 
@@ -567,6 +567,7 @@ tests/
 ├── test_nvd.py            NVD adapter tests (incl. optional-key + provider-outage paths)
 ├── test_vulncheck.py      VulnCheck KEV adapter tests
 ├── test_vulns.py          Vuln pipeline: validate / sanitize / dedup / fan-out tests
+├── test_window_cache.py   One time range's cached records never answer for another, over every feed
 ├── test_stix_patterns.py  STIX pattern extractor tests
 ├── test_fanout.py         Fan-out merge / dedup / degrade tests (fake adapters)
 ├── test_resilience.py     Circuit breaker + backoff retry tests
