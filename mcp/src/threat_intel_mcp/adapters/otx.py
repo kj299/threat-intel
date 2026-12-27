@@ -144,20 +144,19 @@ def _normalize_indicator(ind: dict[str, Any], *, pulse_name: str = "") -> dict[s
     return result
 
 
-def _parse_time_range(time_range: str) -> datetime:
-    """Parse a time_range string like '7d' or '24h' and return the start datetime."""
+def _parse_window(time_range: str) -> timedelta:
+    """Parse a time_range string like '7d' or '24h' into the length of the window."""
     time_range = time_range.strip().lower()
-    now = datetime.now(timezone.utc)
 
     if time_range.endswith("d"):
         days = int(time_range[:-1])
-        return now - timedelta(days=days)
+        return timedelta(days=days)
     if time_range.endswith("h"):
         hours = int(time_range[:-1])
-        return now - timedelta(hours=hours)
+        return timedelta(hours=hours)
     if time_range.endswith("m"):
         minutes = int(time_range[:-1])
-        return now - timedelta(minutes=minutes)
+        return timedelta(minutes=minutes)
 
     raise ValueError(
         f"Unrecognised time_range format: {time_range!r}. "
@@ -173,8 +172,9 @@ class OTXAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        # In-process cache keyed by "otx_subscribed".
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        # In-process cache keyed by the window's length: `modified_since` bounds
+        # what OTX returns, so one window's pulses do not answer for another's.
+        self._cache: dict[timedelta, tuple[list[dict[str, Any]], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
         api_key = self._credentials.get("otx", "api_key")
@@ -204,15 +204,15 @@ class OTXAdapter:
         """
         t_start = time.monotonic()
 
-        since_dt = _parse_time_range(time_range)
-        since_iso = since_dt.strftime("%Y-%m-%dT%H:%M:%S")
+        window = _parse_window(time_range)
+        since_iso = (datetime.now(timezone.utc) - window).strftime("%Y-%m-%dT%H:%M:%S")
 
         # OTX has a single feed, so any upstream failure is a total failure.
         # Propagate it: the caller's retry/circuit-breaker layer owns failure
         # policy, and swallowing here would blind it (issue #56).
         try:
             async with self._make_client() as client:
-                iocs = await self._fetch_subscribed(client, since_iso)
+                iocs = await self._fetch_subscribed(client, since_iso, window)
         except Exception as exc:
             log_tool_call(
                 "otx_fetch_iocs",
@@ -246,22 +246,23 @@ class OTXAdapter:
         )
 
     async def _fetch_subscribed(
-        self, client: httpx.AsyncClient, since_iso: str
+        self, client: httpx.AsyncClient, since_iso: str, window: timedelta
     ) -> list[dict[str, Any]]:
         """Fetch all pages of subscribed pulses, using the in-process cache.
 
         Args:
             client: Authenticated httpx.AsyncClient.
             since_iso: ISO 8601 datetime string for modified_since filter.
+            window: The window's length, which keys the cache. The start time
+                itself moves with the clock and would never match twice.
 
         Returns:
             List of normalised ioc_network dicts.
         """
-        cache_key = "otx_subscribed"
         now = time.monotonic()
 
-        if cache_key in self._cache:
-            cached_iocs, expiry = self._cache[cache_key]
+        if window in self._cache:
+            cached_iocs, expiry = self._cache[window]
             if now < expiry:
                 logger.debug(
                     "OTX cache hit: records=%d", len(cached_iocs)
@@ -326,6 +327,6 @@ class OTXAdapter:
             items_understood=understood,
         )
 
-        self._cache[cache_key] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[window] = (iocs, now + CACHE_TTL_SECONDS)
         logger.info("OTX cached: records=%d pages=%d", len(iocs), pages_fetched)
         return iocs

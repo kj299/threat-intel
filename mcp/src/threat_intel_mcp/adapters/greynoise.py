@@ -253,8 +253,15 @@ class GreyNoiseAdapter:
         time_range: str,
     ) -> list[dict[str, Any]]:
         """Fetch up to MAX_PAGES of one GNQL feed, using the in-process cache."""
+        query = FEED_TYPES[feed_type]
+        last_seen_filter = _time_range_to_gnql(time_range)
+        if last_seen_filter:
+            query = f"{query} {last_seen_filter}"
+
+        # Keyed by the whole query, which carries the window: one window's hosts do
+        # not answer for another's.
         now = time.monotonic()
-        cached = self._cache.get(feed_type)
+        cached = self._cache.get(query)
         if cached is not None:
             cached_iocs, expiry = cached
             if now < expiry:
@@ -262,11 +269,6 @@ class GreyNoiseAdapter:
                     "Cache hit: feed_type=%s records=%d", feed_type, len(cached_iocs)
                 )
                 return cached_iocs
-
-        query = FEED_TYPES[feed_type]
-        last_seen_filter = _time_range_to_gnql(time_range)
-        if last_seen_filter:
-            query = f"{query} {last_seen_filter}"
 
         iocs: list[dict[str, Any]] = []
         scroll: str | None = None
@@ -319,6 +321,6 @@ class GreyNoiseAdapter:
             items_understood=understood,
         )
 
-        self._cache[feed_type] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[query] = (iocs, now + CACHE_TTL_SECONDS)
         logger.info("GreyNoise cached: feed_type=%s records=%d", feed_type, len(iocs))
         return iocs

@@ -72,12 +72,15 @@ def _epoch_ms_to_rfc3339(ms: Any) -> str | None:
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
 
 
-def _last_updated_from(time_range: str) -> int | None:
-    """Convert an ``Nd`` time_range into a lastUpdatedFrom epoch-ms bound."""
+def _window_days(time_range: str) -> int | None:
+    """The days in an ``Nd`` time_range, or None for one that is not in days."""
     m = _DAYS_RE.match(time_range.strip())
-    if not m:
-        return None
-    since = datetime.now(timezone.utc) - timedelta(days=int(m.group(1)))
+    return int(m.group(1)) if m else None
+
+
+def _last_updated_from(days: int) -> int:
+    """The lastUpdatedFrom epoch-ms bound of a window of ``days``."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
     return int(since.timestamp() * 1000)
 
 
@@ -133,7 +136,9 @@ class Intel471Adapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        # Keyed by the window's days (None: no bound sent), because
+        # `lastUpdatedFrom` decides what the stream returns.
+        self._cache: dict[int | None, tuple[list[dict[str, Any]], float]] = {}
 
     def _make_client(self, email: str, api_key: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -200,8 +205,9 @@ class Intel471Adapter:
         self, email: str, api_key: str, time_range: str
     ) -> list[dict[str, Any]]:
         """Fetch up to MAX_PAGES of the indicators stream, using the cache."""
+        days = _window_days(time_range)
         now = time.monotonic()
-        cached = self._cache.get("malware_indicators")
+        cached = self._cache.get(days)
         if cached is not None:
             cached_iocs, expiry = cached
             if now < expiry:
@@ -209,9 +215,8 @@ class Intel471Adapter:
                 return cached_iocs
 
         base_params: dict[str, Any] = {"count": PAGE_COUNT}
-        since = _last_updated_from(time_range)
-        if since is not None:
-            base_params["lastUpdatedFrom"] = since
+        if days is not None:
+            base_params["lastUpdatedFrom"] = _last_updated_from(days)
 
         iocs: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -254,6 +259,6 @@ class Intel471Adapter:
             items_understood=understood,
         )
 
-        self._cache["malware_indicators"] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[days] = (iocs, now + CACHE_TTL_SECONDS)
         logger.info("Intel 471 cached: records=%d", len(iocs))
         return iocs
