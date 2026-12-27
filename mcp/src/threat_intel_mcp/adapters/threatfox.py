@@ -35,8 +35,8 @@ CACHE_TTL_SECONDS = 900
 
 _MIN_COLS = 10  # need at least through confidence_level (col 9)
 
-# The dialect abuse.ch actually emits. See the module docstring: without
-# skipinitialspace the whole feed parses to nothing and still reports HTTP 200.
+# The dialect of the retired CSV export, kept for the fixture tests. Without
+# skipinitialspace the whole export parsed to nothing and still answered 200.
 _DIALECT = {"delimiter": ",", "quotechar": '"', "skipinitialspace": True}
 
 # Every ioc_type the feed is known to emit. Network types are normalised;

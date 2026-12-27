@@ -1,6 +1,6 @@
 """Minimal STIX 2.x indicator-pattern extraction for network IOCs.
 
-Several feeds (Any.Run TAXII, Intel 471's STIX mapper) express indicators as
+Some feeds (here, ANY.RUN's TAXII collection) express indicators as
 STIX 2.1 objects whose ``pattern`` is a comparison expression such as::
 
     [ipv4-addr:value = '203.0.113.7']

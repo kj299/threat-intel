@@ -3,8 +3,9 @@ name: scheduled-report
 # Issue #77: the weekly threat-intel report cadence died on 2026-07-06 and went
 # unnoticed for 18 days, because the thing that produced reports/ lived entirely
 # in an operator's Claude Code configuration and nothing in this repository
-# described or ran it. report-staleness.yml detects that death; this workflow is
-# the mechanism itself, committed so it is reproducible and reviewable.
+# described or ran it. report-delivery.yml now detects such a death
+# (report-staleness.yml, written for it, is a manual-only legacy alarm); this
+# workflow is the mechanism itself, committed so it is reproducible and reviewable.
 #
 # ─── STATUS: VERIFIED END TO END ─────────────────────────────────────────────
 # Current shape -- two jobs, no MCP server in the agent's job, publish-only:
@@ -96,8 +97,8 @@ on:
   # pipeline well before this cron came back. Issue #169 named the trigger for
   # revisiting the decision: three or more additional sources configured. Four
   # more feeds need no credential at all and are always consulted (OpenPhish,
-  # EPSS, OSV, Feodo Tracker) on top of the original three (ThreatFox, CISA
-  # KEV, NVD), and the `prefetch` job below now also reaches every
+  # EPSS, OSV, Feodo Tracker) on top of CISA KEV and NVD (ThreatFox was
+  # keyless too when this was decided and has needed a key since 2026-11), and the `prefetch` job below now also reaches every
   # credentialed adapter with a configured key. The #169 trigger fired; the
   # operator decided to act on it rather than leave a met threshold sitting
   # undecided (CLAUDE.md's Operator Principle, 2026-09-04, is about a run
@@ -156,8 +157,8 @@ jobs:
   prefetch:
     name: Fetch feeds (holds credentials; no agent)
     runs-on: ubuntu-latest
-    # Narrower than the workflow default on purpose: this job reads the repo and
-    # uploads an artifact. It has no reason to write contents or open PRs; the
+    # The same as the workflow default, and stated here so that it holds if the
+    # default ever widens: this job reads the repo and uploads an artifact. It has no reason to write contents or open PRs; the
     # generate job is read-only too (see the workflow-level permissions).
     permissions:
       contents: read
@@ -375,7 +376,10 @@ jobs:
             authoritative record of what the feeds returned. It carries, for
             IOCs and CVEs separately: the merged records, `sources_consulted`,
             `sources_degraded` with a reason for each, and a `coverage_ledger`
-            ready to fold into Appendix A.
+            ready to fold into Appendix A. Where the lookups ran it also carries
+            `cve_enrichment` (EPSS scores and OSV packages) and `ioc_enrichment`
+            (VirusTotal): each covers a sample, and its `selected_from` says of
+            how many.
 
             Do not try to fetch feeds yourself — no feed tool is available to
             you, by design. The credentials live in a separate job so that this

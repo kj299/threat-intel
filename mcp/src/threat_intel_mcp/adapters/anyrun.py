@@ -133,7 +133,7 @@ class AnyRunAdapter:
             headers={
                 "Authorization": api_key,
                 "Accept": "application/taxii+json;version=2.1, application/json",
-                "User-Agent": "threat-intel-mcp/0.11 (kj299/threat-intel)",
+                "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
             },
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
             event_hooks=egress_event_hooks("api.any.run"),

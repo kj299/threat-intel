@@ -442,9 +442,9 @@ class TestOSV:
 class TestFeodoTracker:
     """Feodo Tracker's Auth-Key is optional, so this runs unconditionally.
 
-    It is checked by a class rather than the credentialed sweep for the same
-    reason ThreatFox is: a feed that answers without a key has no
-    skip-if-unconfigured branch, so there is nothing to skip.
+    It is checked by a class rather than the credentialed sweep because a feed
+    that answers without a key has no skip-if-unconfigured branch, so there is
+    nothing to skip.
     """
 
     @pytest.mark.asyncio

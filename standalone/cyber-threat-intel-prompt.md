@@ -313,7 +313,7 @@ For every finding, use the schemas below. Emit one row per item that actually ex
 Fields: `technique_name | mitre_attack_id | attack_vector (the ATT&CK tactic) | cve_ids | cwe_ids | cvss_score | cvss_version | exploit_availability (None/PoC/Weaponized/In-The-Wild) | first_observed | last_observed | sources | sophistication (Basic/Intermediate/Advanced/Nation-State) | targeted_sectors | targeted_technologies | technical_description | business_impact` (`cwe_ids` = underlying weakness classes, e.g. `CWE-89`, `CWE-502` — the bridge to CWE-chain analysis in Part 3.E).
 
 ### B. Indicators of Compromise
-Every IOC row should include `source` and `confidence (High/Medium/Low)`. If an indicator can't be attributed to a real source, don't emit it as confirmed.
+Every IOC row should include `source`; network, host and email rows also carry `confidence (High/Medium/Low)`. If an indicator can't be attributed to a real source, don't emit it as confirmed.
 
 **Network IOCs** — fields: `type (IPv4/IPv6/Domain/URL/SSL_Certificate_Hash/JA3/JA3S/JARM/HTTP_Header/User_Agent/CIDR_Range) | value | confidence | source | first_seen | last_seen | associated_threat | associated_actor | mitre_technique | kill_chain_phase | action (block/alert/hunt) | tlp (WHITE/GREEN/AMBER/AMBER+STRICT/RED)`
 

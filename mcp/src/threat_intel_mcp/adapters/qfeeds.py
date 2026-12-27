@@ -76,7 +76,7 @@ class QFeedsAdapter:
         return httpx.AsyncClient(
             auth=("api_token", api_key),
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
-            headers={"User-Agent": "threat-intel-mcp/0.8 (kj299/threat-intel)"},
+            headers={"User-Agent": "threat-intel-mcp (kj299/threat-intel)"},
             event_hooks=egress_event_hooks("api.qfeeds.com"),
         )
 
@@ -272,9 +272,9 @@ class QFeedsAdapter:
 #
 # Deliberately permissive, because the job here is to reject prose and markup —
 # not to be an authority on valid domains. Underscores are allowed even though
-# RFC 1123 disallows them in host names: they appear in real feed data, and the
-# ioc_network schema only enforces ``minLength: 1`` on a value, so anything this
-# rejects is dropped for good with no downstream check to catch a mistake.
+# RFC 1123 disallows them in host names, because they appear in real feed data;
+# note that such a name is still dropped later, since the ioc_network schema and
+# ``indicator_values.valid_domain`` both refuse an underscore.
 # Punycode ("xn--") and long TLDs both pass.
 _HOSTNAME_RE = re.compile(
     r"^(?=.{1,253}$)(?!-)[A-Za-z0-9_-]{1,63}(?<!-)"

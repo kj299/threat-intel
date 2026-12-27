@@ -557,6 +557,41 @@ def test_readme_file_trees_name_every_module():
         )
 
 
+def test_root_readme_tree_names_every_repository_script():
+    """REGRESSION: the test above reads `mcp/` only, and the root README's tree
+    lacked `scripts/check_agent_startup.py`, its allow file and its tests for
+    five days after CI began to run them. The layout in CLAUDE.md and the
+    components in docs/architecture.md are held to the same list."""
+    scripts = _REPO_ROOT / "scripts"
+    expected = {p.name for p in scripts.rglob("*") if p.suffix in {".py", ".json"}}
+    assert len(expected) >= 10, "no repository scripts found — layout drift?"
+
+    tree = "\n".join(
+        line
+        for line in (_REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+        if any(glyph in line for glyph in _TREE_GLYPHS)
+    )
+    missing = {name for name in expected if name not in tree}
+    assert not missing, f"README.md's tree does not list: {sorted(missing)}"
+
+    top_level = {p.name for p in scripts.glob("*.py")}
+    for name in ("CLAUDE.md", "docs/architecture.md"):
+        text = (_REPO_ROOT / name).read_text(encoding="utf-8")
+        unnamed = {script for script in top_level if script not in text}
+        assert not unnamed, f"{name} never mentions: {sorted(unnamed)}"
+
+
+def test_the_spec_history_names_every_released_version():
+    """REGRESSION: spec.yaml's version_history went from 1.20.0 to 1.22.0, while
+    the changelog dates a 1.21.0 release and a later entry cites it."""
+    changelog = (_REPO_ROOT / "changelog.md").read_text(encoding="utf-8")
+    spec = (_REPO_ROOT / "skills/cyber-threat-intel/spec.yaml").read_text(encoding="utf-8")
+    released = set(re.findall(r"^## \[(\d+\.\d+\.\d+)\]", changelog, re.M))
+    listed = set(re.findall(r'- version: "(\d+\.\d+\.\d+)"', spec))
+    assert len(released) >= 20, "changelog headings changed shape"
+    assert released == listed, f"in one list only: {sorted(released ^ listed)}"
+
+
 def test_mcp_readme_tree_names_every_test_module():
     """`mcp/README.md` also enumerates the test suite, and that listing was
     missing 18 of 37 files — nearly half — when this test was written."""

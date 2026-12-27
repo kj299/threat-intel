@@ -1,7 +1,7 @@
 """Bring-your-own-endpoint protocol adapter scaffolding.
 
 A :class:`ProtocolAdapter` is an abstract :class:`SourceAdapter` for a non-REST
-transport (gRPC, MQTT, WebSocket, GraphQL). It standardises timing, schema
+transport (gRPC, MQTT, WebSocket, GraphQL, ZeroMQ). It standardises timing, schema
 validation, deduplication, and ``FetchResult`` assembly so a concrete feed only
 implements two protocol-specific things:
 
@@ -13,12 +13,15 @@ drops straight into the existing fan-out (:mod:`threat_intel_mcp.fanout`) and
 gets the same circuit-breaker / retry treatment as the REST adapters.
 
 This module intentionally contains **no live feed and no hardcoded endpoint** —
-a concrete adapter is configured entirely from operator-supplied credentials
-(see :mod:`threat_intel_mcp.vault.protocols`). The protocol client libraries
+a concrete adapter is configured entirely by the operator, from credentials
+(see :mod:`threat_intel_mcp.vault.protocols`) or, for a transport without any, from
+an endpoint. The protocol client libraries
 (``gql``, ``websockets``, ``paho-mqtt``, ``grpcio``) are deliberately **not**
 dependencies of this package; a concrete adapter adds the one it needs. Building
 adapters against invented endpoints/response shapes would violate the repo's
-no-fabrication rule, so the live wiring lands with the first real feed.
+no-fabrication rule, so the live wiring lands with each real feed:
+:mod:`threat_intel_mcp.transports.misp_zmq` is the first (its client is the ``zmq``
+extra).
 """
 
 from __future__ import annotations

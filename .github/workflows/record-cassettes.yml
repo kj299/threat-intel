@@ -4,8 +4,9 @@ name: record-cassettes
 # from the wire, which is how ThreatFox shipped a parser that returned 0 IOCs
 # from a live 1 MB response while its tests passed (#100).
 #
-# Recording needs network egress to the feed hosts. The default cloud dev
-# sandbox has none (every feed host returns CONNECT 403), but GitHub-hosted
+# Recording needs network egress to the feed hosts. A cloud dev
+# sandbox may have none (every feed host returned CONNECT 403 when this was
+# written; it differs between environments), but GitHub-hosted
 # runners have open outbound internet — so this workflow is the practical way
 # to produce cassettes without standing up a local environment.
 #

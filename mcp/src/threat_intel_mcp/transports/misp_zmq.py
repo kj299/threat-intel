@@ -132,7 +132,10 @@ class MISPZMQAdapter(ProtocolAdapter):
         Raises rather than returning empty when the subscription itself fails —
         the fan-out then degrades this source to `unverified`, which is the
         honest answer. Returning `[]` would publish a confident zero from a
-        connection that never opened.
+        connection that never opened. Silence is told apart from a dead
+        endpoint only when `window_seconds` is at least 61, long enough to
+        have seen the per-minute keep-alive: at the default 5 seconds both
+        return `[]`.
         """
         try:
             import zmq  # noqa: PLC0415

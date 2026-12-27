@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Record real feed responses as vcrpy cassettes (#105).
 
-Run this from an environment with network egress to the feed hosts. It cannot
-run in the default cloud dev sandbox, where every feed host returns
-``CONNECT tunnel failed, response 403`` — which is exactly why adapter fixtures
+Run this from an environment with network egress to the feed hosts. A cloud
+dev sandbox may have none: every feed host returned ``CONNECT tunnel failed,
+response 403`` in the one this was written in — which is exactly why adapter fixtures
 were authored from belief rather than captured, and why ThreatFox parsed a 1 MB
 response to zero records before anyone noticed (#100).
 
@@ -374,7 +374,7 @@ _SHRINK = {
 
 # Adapters whose recording entry point is not `fetch(time_range=...)`.
 # VirusTotal is enrichment: it scores indicators the caller supplies, so a
-# recording has to supply some. 8.8.8.8 (Google Public DNS) and example.com are
+# recording has to supply some. 8.8.8.8 and 1.1.1.1 (Google and Cloudflare public DNS) are
 # permanently allocated, certain to have VirusTotal objects, and carry no
 # verdict that is likely to churn -- a fabricated value would record the 404
 # path instead of the parser.

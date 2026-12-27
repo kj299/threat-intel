@@ -1,7 +1,8 @@
 """Structured audit logging with automatic secret redaction.
 
-Every tool invocation is logged with: tool name, input parameters (redacted),
-upstream HTTP status, record count, and latency. Raw response bodies, auth
+A completed fetch is logged with: tool name, input parameters (redacted by the
+caller), record count, latency, and outcome (ok, partial or error). Some failed
+fetches degrade without an entry. Raw response bodies, auth
 headers, and query strings carrying credentials are never logged.
 """
 

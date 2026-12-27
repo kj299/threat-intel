@@ -1,6 +1,6 @@
 """Concurrent multi-source IOC fan-out with per-source resilience.
 
-Runs every configured adapter's ``.fetch()`` concurrently, each wrapped in a
+Runs every registered adapter's ``.fetch()`` concurrently, each wrapped in a
 circuit breaker + bounded backoff retry. Per-source output is schema-validated
 and deduplicated, then merged into a single deduplicated IOC set. A failing,
 credential-less, or open-circuit source is surfaced as a degraded

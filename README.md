@@ -121,6 +121,9 @@ threat-intel/
 |   +-- consume_private_daily_feeds.py                # validates a private companion's artifact against independent GitHub metadata
 |   +-- daily_source_roster.py                        # emits every matrix source as an unattempted receipt
 |   +-- government_coverage.py                        # government-advisory plan + receipt validator
+|   +-- check_agent_startup.py                        # guard: fails on files that make an agent or editor run something unasked
+|   +-- agent-startup-allow.json                      # what that guard lets through: the listed skill and MCP server
+|   +-- tests/test_check_agent_startup.py             # the guard's own tests
 +-- tests/invalid/                                    # negative fixtures (must be rejected)
 +-- skills/
     +-- cyber-threat-intel/
@@ -151,7 +154,7 @@ threat-intel/
     +-- pyproject.toml                               # package definition (threat-intel-mcp)
     +-- README.md                                    # server setup, adapters, credentials, tests
     +-- constraints-dev.txt                          # pinned dev dependency set CI installs against
-    +-- .env.example                                 # every credential env var, with no values
+    +-- .env.example                                 # every credential env var, with placeholders only
     +-- src/threat_intel_mcp/
     |   +-- server.py                                # MCPServer entry point (22 tools)
     |   +-- __main__.py                              # python -m threat_intel_mcp entry point

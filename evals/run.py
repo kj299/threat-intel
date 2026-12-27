@@ -536,10 +536,9 @@ def run_scenario(key: str, list_dir: str | None = None) -> int:
         print(completed.stderr[-2000:])
         return 1
 
-    # Asserting over the transcript is the only path, not a fallback. Under `-p`
-    # the skill returns the report as text rather than writing a file, and it
-    # must not write one anyway: reports/ is a frozen corpus of 11 whose count
-    # CI pins (#183). The harness used to diff reports/ before and after to pick
+    # The file the prompt names is preferred and the transcript is the fallback
+    # (see above). Neither may be in reports/: it is a frozen corpus of 11 whose
+    # count CI pins (#183). The harness used to diff reports/ before and after to pick
     # up a new file — a branch that could only ever fire by violating that
     # freeze, so it is gone rather than left to disagree with the check that now
     # forbids it.

@@ -29,6 +29,7 @@ test did exactly that, and survived the flag being commented out.)
 from __future__ import annotations
 
 import pathlib
+import re
 import shlex
 
 import pytest
@@ -109,3 +110,25 @@ def test_the_agent_job_depends_on_prefetch(jobs):
         "the agent job must declare needs: prefetch, or --require-records "
         "protects nothing: generate would start regardless of the prefetch's verdict"
     )
+
+
+def test_the_prompt_names_every_section_of_the_prefetched_payload():
+    """REGRESSION: the prompt listed what ``feed-data.json`` carries and left out
+    both enrichment sections, so the agent was told of a smaller file than the
+    one it was handed. The sections are read from ``collect()``'s own source."""
+    script = _WORKFLOW.parents[2] / "mcp" / "scripts" / "prefetch_feeds.py"
+    source = script.read_text(encoding="utf-8")
+    body = source[source.index("async def collect(") :]
+    body = body[: body.index("\n    return payload")]
+    sections = set(re.findall(r'(?:payload\[|setdefault\()"(\w+)"', body))
+    assert sections == {"cve_enrichment", "ioc_enrichment"}, "collect() changed shape"
+
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    prompts = [
+        step["with"]["prompt"]
+        for step in workflow["jobs"]["generate"]["steps"]
+        if "prompt" in step.get("with", {})
+    ]
+    assert len(prompts) == 1
+    missing = {name for name in sections if name not in prompts[0]}
+    assert not missing, f"the prompt never mentions: {sorted(missing)}"

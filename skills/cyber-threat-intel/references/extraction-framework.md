@@ -12,7 +12,7 @@ Field names and enum spellings here are the `output.schema.json` ones. An enum v
 
 ## B. Indicators of Compromise
 
-Every IOC row should include `source` and `confidence (High/Medium/Low)`. If an indicator can't be attributed to a real source, don't emit it as confirmed.
+Every IOC row should include `source`; network, host and email rows also carry `confidence (High/Medium/Low)`. If an indicator can't be attributed to a real source, don't emit it as confirmed.
 
 **Network IOCs** — `type (IPv4/IPv6/Domain/URL/SSL_Certificate_Hash/JA3/JA3S/JARM/HTTP_Header/User_Agent/CIDR_Range) | value | confidence | source | first_seen | last_seen | associated_threat | associated_actor | mitre_technique | kill_chain_phase | action (block/alert/hunt) | tlp (WHITE/GREEN/AMBER/AMBER+STRICT/RED)`
 
