@@ -50,7 +50,7 @@ CACHE_TTL_SECONDS = 3600
 PAGE_COUNT = 100
 MAX_PAGES = 3
 
-_DAYS_RE = re.compile(r"^(\d+)\s*d$", re.IGNORECASE)
+_RANGE_RE = re.compile(r"(\d+)\s*([dh])", re.IGNORECASE)
 
 
 def _confidence(raw: Any) -> str:
@@ -72,15 +72,18 @@ def _epoch_ms_to_rfc3339(ms: Any) -> str | None:
     return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
 
 
-def _window_days(time_range: str) -> int | None:
-    """The days in an ``Nd`` time_range, or None for one that is not in days."""
-    m = _DAYS_RE.match(time_range.strip())
-    return int(m.group(1)) if m else None
+def _window(time_range: str) -> timedelta | None:
+    """The length of an ``Nd`` or ``Nh`` time_range, or None for any other unit."""
+    m = _RANGE_RE.fullmatch(time_range.strip())
+    if not m:
+        return None
+    count = int(m[1])
+    return timedelta(hours=count) if m[2].lower() == "h" else timedelta(days=count)
 
 
-def _last_updated_from(days: int) -> int:
-    """The lastUpdatedFrom epoch-ms bound of a window of ``days``."""
-    since = datetime.now(timezone.utc) - timedelta(days=days)
+def _last_updated_from(window: timedelta) -> int:
+    """The lastUpdatedFrom epoch-ms bound of a window that ends now."""
+    since = datetime.now(timezone.utc) - window
     return int(since.timestamp() * 1000)
 
 
@@ -136,9 +139,9 @@ class Intel471Adapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        # Keyed by the window's days (None: no bound sent), because
+        # Keyed by the window's length (None: no bound sent), because
         # `lastUpdatedFrom` decides what the stream returns.
-        self._cache: dict[int | None, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[timedelta | None, tuple[list[dict[str, Any]], float]] = {}
 
     def _make_client(self, email: str, api_key: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -205,9 +208,9 @@ class Intel471Adapter:
         self, email: str, api_key: str, time_range: str
     ) -> list[dict[str, Any]]:
         """Fetch up to MAX_PAGES of the indicators stream, using the cache."""
-        days = _window_days(time_range)
+        window = _window(time_range)
         now = time.monotonic()
-        cached = self._cache.get(days)
+        cached = self._cache.get(window)
         if cached is not None:
             cached_iocs, expiry = cached
             if now < expiry:
@@ -215,8 +218,8 @@ class Intel471Adapter:
                 return cached_iocs
 
         base_params: dict[str, Any] = {"count": PAGE_COUNT}
-        if days is not None:
-            base_params["lastUpdatedFrom"] = _last_updated_from(days)
+        if window is not None:
+            base_params["lastUpdatedFrom"] = _last_updated_from(window)
 
         iocs: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -259,6 +262,6 @@ class Intel471Adapter:
             items_understood=understood,
         )
 
-        self._cache[days] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[window] = (iocs, now + CACHE_TTL_SECONDS)
         logger.info("Intel 471 cached: records=%d", len(iocs))
         return iocs

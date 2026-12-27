@@ -698,7 +698,8 @@ async def greynoise_fetch_iocs(
 
     Args:
         time_range: Lookback window (e.g. "7d"); folded into the GNQL query as a
-            last_seen filter when expressed in days.
+            last_seen filter when expressed in days or hours. Fewer than 24
+            hours are widened to 24, GreyNoise's minimum on a standard plan.
         feed_types: Feed types to fetch. Defaults to all available types.
             Available: malicious_scanners.
 
@@ -817,6 +818,12 @@ async def intel471_fetch_iocs(
     de-duplicated and schema-validated before return.
     Requires an Intel 471 subscription. Set INTEL471_EMAIL + INTEL471_API_KEY
     (HTTP Basic). Maps IP and URL indicators; file hashes are skipped.
+
+    Args:
+        time_range: Lookback window in days or hours (e.g. "7d", "24h"), sent as
+            the start time of the indicators' last update.
+        feed_types: Feed types to fetch. Defaults to all available types.
+            Available: malware_indicators.
 
     Returns:
         dict with keys: iocs, source, tier, retrieved_at, record_count,

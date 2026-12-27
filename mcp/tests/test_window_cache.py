@@ -103,6 +103,19 @@ async def test_a_second_window_is_asked_for_and_a_repeated_one_is_not(name, quie
     assert await _requests(adapter, quiet_upstream, "2d") == []
 
 
+@_REUSE
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(_SENDS_THE_WINDOW))
+async def test_a_window_in_hours_is_sent_like_one_in_days(name, quiet_upstream):
+    """GreyNoise and Intel 471 dropped a range in hours and sent no bound at
+    all, so "24h" returned records of any age."""
+    hours = await _requests(_fresh(name), quiet_upstream, "48h")
+
+    assert hours and hours != await _requests(_fresh(name), quiet_upstream, "168h")
+    days = await _requests(_fresh(name), quiet_upstream, "2d")
+    assert [r.replace("48h", "2d") for r in hours] == days
+
+
 @pytest.mark.asyncio
 async def test_each_window_gets_its_own_records(httpx_mock: HTTPXMock):
     """The defect as a caller met it: 30 days asked for, 7 days' records given."""
@@ -125,8 +138,9 @@ async def test_each_window_gets_its_own_records(httpx_mock: HTTPXMock):
 
 @_REUSE
 @pytest.mark.asyncio
-async def test_a_day_and_twenty_four_hours_are_one_otx_window(quiet_upstream):
-    adapter = _fresh("AlienVault OTX")
+@pytest.mark.parametrize("name", ["AlienVault OTX", "Intel 471"])
+async def test_a_day_and_twenty_four_hours_are_one_window(name, quiet_upstream):
+    adapter = _fresh(name)
 
     assert await _requests(adapter, quiet_upstream, "24h")
     assert await _requests(adapter, quiet_upstream, "1d") == []

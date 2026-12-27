@@ -61,15 +61,25 @@ CACHE_TTL_SECONDS = 3600
 PAGE_SIZE = 100
 MAX_PAGES = 3
 
-_DAYS_RE = re.compile(r"^(\d+)\s*d$", re.IGNORECASE)
+_RANGE_RE = re.compile(r"(\d+)\s*([dh])", re.IGNORECASE)
+
+# The shortest hour window GNQL takes on a standard plan: `last_seen:23h` is
+# refused with HTTP 400 (UNSUPPORTED_DATE_RESOLUTION).
+MIN_HOURS = 24
 
 
 def _time_range_to_gnql(time_range: str) -> str | None:
-    """Convert a ``Nd`` time_range into a GNQL ``last_seen`` filter, else None."""
-    m = _DAYS_RE.match(time_range.strip())
+    """Convert an ``Nd`` or ``Nh`` time_range into a GNQL ``last_seen`` filter.
+
+    Fewer hours than ``MIN_HOURS`` are widened to it, so the feed answers with
+    every host asked for and some older ones, not with an error. None for any
+    other unit.
+    """
+    m = _RANGE_RE.fullmatch(time_range.strip())
     if not m:
         return None
-    return f"last_seen:{m.group(1)}d"
+    count, unit = int(m[1]), m[2].lower()
+    return f"last_seen:{max(count, MIN_HOURS) if unit == 'h' else count}{unit}"
 
 
 def _classification(record: dict[str, Any]) -> str | None:
@@ -179,7 +189,8 @@ class GreyNoiseAdapter:
         """Fetch GreyNoise malicious-scanner IPs via GNQL.
 
         The ``time_range`` (e.g. "7d") is folded into the GNQL query as a
-        ``last_seen`` filter when it is expressed in days; otherwise it is
+        ``last_seen`` filter when it is expressed in days or hours (fewer than
+        24 hours are widened to 24, GreyNoise's minimum); otherwise it is
         recorded for the Coverage Ledger but not forwarded.
         """
         requested = feed_types or DEFAULT_FEED_TYPES
