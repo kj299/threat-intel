@@ -390,7 +390,9 @@ def test_documented_counts_match_the_server_registry():
     # convention rather than listed, because the hand-written version of this
     # set went stale the moment a second enrichment tool landed -- and it went
     # stale by silently inflating the count it was supposed to be checking.
-    fixed_non_feed = {"fetch_all_iocs", "fetch_all_cves", "list_available_feeds"}
+    fixed_non_feed = {
+        "fetch_all_iocs", "fetch_all_cves", "list_available_feeds", "custom_fetch_feed",
+    }
     enrichment_tools = {name for name in registered if "_enrich_" in name}
     non_feed_tools = fixed_non_feed | enrichment_tools
     assert fixed_non_feed <= registered, (

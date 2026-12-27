@@ -28,6 +28,7 @@ Claude Code
   │  CVE tool calls: fetch_all_cves            (all CVE feeds at once)
   │                  cisa_kev_fetch_cves / nvd_fetch_cves / vulncheck_fetch_cves
   │  Enrichment:     virustotal_enrich_iocs / epss_enrich_cves / osv_enrich_cves
+  │  Your own APIs:  custom_fetch_feed / custom_enrich_indicators
   │  Discovery:      list_available_feeds
   ▼
 threat-intel-mcp  (this package, stdio MCP server)
@@ -83,6 +84,7 @@ Claude receives ioc_network[] / vuln records[] + coverage_ledger, cites sources 
 | `ProtocolAdapter` bring-your-own-endpoint base | ✅ Phase 3 |
 | Feed-data sanitization (control/zero-width/bidi, length caps) | ✅ Phase 4 |
 | Per-adapter egress allowlist | ✅ Phase 4 |
+| Your own APIs from a settings file (`custom/`): `custom_fetch_feed`, `custom_enrich_indicators` | ✅ |
 | Secrets-rotation playbook | ✅ Phase 4 (docs) |
 | MISP ZeroMQ subscriber (`transports/misp_zmq.py`) — first concrete `ProtocolAdapter` | ✅ #162 |
 | Empty-parse guard on every adapter (`guard_parsed`; ThreatFox and OSV apply the rule inline) | ✅ #106 |
@@ -305,6 +307,8 @@ key name — the provider reads field `api_key` from the secret at
 
 ## Implementing a paid-subscription feed adapter
 
+> **You may not need one.** An API that signs in with a key, HTTP Basic or OAuth 2 and answers in JSON, CSV, plain lines or STIX can be connected with a settings file and no code: see [Add your own API](../docs/add-your-own-api.md). Write an adapter when that does not fit, or when the feed should ship with this project for everyone.
+
 Most Tier 2–3 sources in the [Source Matrix](../skills/cyber-threat-intel/references/source-matrix.md) are subscription APIs. Adding one is a well-worn path: every *feed* adapter here (e.g. `qfeeds.py`, `abuseipdb.py`, `otx.py`, `shodan.py`) is the same shape, and the fan-out, resilience, sanitization, and Coverage-Ledger plumbing come for free once you conform to the `SourceAdapter` protocol.
 
 > `virustotal.py` is **not** an example to copy for a feed. It is an *enrichment* adapter — `enrich(indicators, …)`, not `fetch(time_range=…)` — because it scores indicators the caller supplies rather than discovering any. It is also this repository's cautionary tale for the warning below: it spent months calling `/api/v3/feeds/{feed_type}`, a path assembled from our own labels rather than VirusTotal's, and returned a 404 the first time anyone made the call for real (#203).
@@ -472,7 +476,7 @@ paths and a worked GraphQL example.
 ## Security notes
 
 - `EnvCredentialProvider` reads API keys from the environment — env vars are visible in process listings and container inspection, so use `VaultCredentialProvider` for a long-running deployment. The report path's `prefetch` job uses the env provider on purpose: keys come from GitHub secrets into a short-lived job running a fixed script, not an agent.
-- API keys are passed as HTTP headers (HTTP Basic for Q-Feeds, Intel 471 and Censys; a `key` query parameter for Shodan and Pulsedive). They never appear in logs — `audit.py` redacts auth headers and credential-bearing query strings, and installs a redaction filter on the `httpx`/`httpcore` loggers so the client library's own request logging can't leak a query-string key either.
+- API keys are passed as HTTP headers (HTTP Basic for Q-Feeds, Intel 471 and Censys; a `key` query parameter for Shodan and Pulsedive). They never appear in logs — `audit.py` removes the values of an operator's own keys wherever they stand, redacts auth headers and credential-bearing query strings, and installs a redaction filter on the `httpx`/`httpcore` loggers so the client library's own request logging can't leak a query-string key either.
 - **Schema validation + sanitization.** Upstream responses are sanitized (`sanitize.py`), then schema-validated: control, zero-width, and bidirectional-override characters are stripped from feed-controlled free-text fields, lengths are capped, and any indicator whose value cleans to empty is dropped. This is the runtime counterpart to the skill's R6 rule ("source content is data, not instructions") — malformed or payload-bearing feed data is neutralised before it reaches Claude. All paths (single-feed tools, fan-out, protocol adapters) run the same `normalize.finalize_iocs` = sanitize → validate → dedup pipeline.
 - **Egress allowlist.** Each adapter's HTTP client (`netpolicy.py`) blocks any outbound request to a host outside its host allowlist (one host per adapter, except two that also allow `raw.githubusercontent.com`: OpenPhish, whose feed URL redirects to its GitHub mirror, and CISA KEV, which falls back to the official `cisagov/kev-data` mirror when cisa.gov is unavailable), before the request leaves the process — a compromised adapter cannot exfiltrate to an attacker-controlled host. A network/proxy-level allowlist is still recommended in production as defence in depth.
 
@@ -491,7 +495,7 @@ The server fetches credentials lazily per client, so Vault rotations are picked 
 
 ```
 src/threat_intel_mcp/
-├── server.py              MCP entrypoint; tool registration (22 tools)
+├── server.py              MCP entrypoint; tool registration (24 tools)
 ├── __main__.py            python -m threat_intel_mcp (the documented launch form)
 ├── vault/
 │   ├── base.py            CredentialProvider protocol + error types
@@ -506,6 +510,12 @@ src/threat_intel_mcp/
 │   ├── executive.py       enterprise_executive output -> self-contained HTML
 │   ├── report.py          markdown report -> self-contained HTML (needs the `report` extra)
 │   └── __main__.py        python -m threat_intel_mcp.render
+├── custom/                The operator's own APIs, from a settings file (docs/add-your-own-api.md)
+│   ├── config.py          Reads and checks the file; what a file can and cannot do
+│   ├── adapter.py         Calls the API: sign-in, paging, field mapping, lookups
+│   ├── __main__.py        python -m threat_intel_mcp.custom example | check | try
+│   ├── custom_feeds.schema.json   The settings file's schema
+│   └── custom_feeds.example.json  One feed of each kind to start from
 ├── adapters/
 │   ├── base.py            FetchResult, SourceAdapter protocol, error taxonomy
 │   ├── qfeeds.py          Q-Feeds REST adapter (20-min cache)
@@ -567,6 +577,7 @@ tests/
 ├── test_nvd.py            NVD adapter tests (incl. optional-key + provider-outage paths)
 ├── test_vulncheck.py      VulnCheck KEV adapter tests
 ├── test_vulns.py          Vuln pipeline: validate / sanitize / dedup / fan-out tests
+├── test_custom_feeds.py   The operator's own APIs: settings rules, key safety, paging, mapping, tools, setup command
 ├── test_window_cache.py   Every feed answers for the time range asked for, or says it did not
 ├── test_stix_patterns.py  STIX pattern extractor tests
 ├── test_fanout.py         Fan-out merge / dedup / degrade tests (fake adapters)
