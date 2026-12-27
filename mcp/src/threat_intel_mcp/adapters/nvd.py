@@ -31,7 +31,7 @@ API contract (verified against the OpenCTI CVE connector, 2026):
 from __future__ import annotations
 
 import logging
-import re
+import math
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -42,7 +42,7 @@ from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialNotFoundError, CredentialProvider
 from ..vulns import VulnFetchResult
-from .base import guard_parsed
+from .base import capped_note, guard_parsed, parse_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -55,12 +55,8 @@ CACHE_TTL_SECONDS = 3600
 
 # NVD caps a single lastMod window at 120 days and resultsPerPage at 2000.
 _MAX_WINDOW_DAYS = 120
-_DEFAULT_WINDOW_DAYS = 7
 PAGE_SIZE = 2000
 MAX_PAGES = 5
-
-_DAYS_RE = re.compile(r"^(\d+)\s*d$", re.IGNORECASE)
-_HOURS_RE = re.compile(r"^(\d+)\s*h$", re.IGNORECASE)
 
 # CVSS metric blocks in NVD's preferred-precision order.
 _CVSS_BLOCKS = (
@@ -72,15 +68,8 @@ _CVSS_BLOCKS = (
 
 
 def _window_days(time_range: str) -> int:
-    """Parse a ``Nd`` / ``Nh`` time_range into whole days, capped at NVD's max."""
-    m = _DAYS_RE.match(time_range.strip())
-    if m:
-        days = int(m.group(1))
-    else:
-        h = _HOURS_RE.match(time_range.strip())
-        # Round any sub-day window up to one day (NVD granularity is coarse).
-        days = max(1, (int(h.group(1)) + 23) // 24) if h else _DEFAULT_WINDOW_DAYS
-    return max(1, min(days, _MAX_WINDOW_DAYS))
+    """The whole days in a time_range, rounded up: NVD granularity is coarse."""
+    return math.ceil(parse_time_range(time_range) / timedelta(days=1))
 
 
 def _parse_dt(raw: Any) -> str | None:
@@ -246,7 +235,7 @@ class NVDAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _api_key(self) -> str | None:
         """Return the NVD API key, or None if definitively unset.
@@ -280,6 +269,9 @@ class NVDAdapter:
     ) -> VulnFetchResult:
         """Fetch CVEs modified within ``time_range`` (capped at NVD's 120-day max).
 
+        A range NVD does not take, or one with more CVEs than the page limit
+        reads, comes back with ``partial_failure`` saying so.
+
         Pagination follows NVD's ``totalResults`` / ``resultsPerPage`` contract up
         to ``MAX_PAGES`` pages; the whole windowed result (all pages) is cached per
         window to keep repeated report runs cheap.
@@ -291,18 +283,23 @@ class NVDAdapter:
                 f"Unknown feed_type(s): {unknown}. Valid: {list(FEED_TYPES.keys())}"
             )
 
-        days = _window_days(time_range)
+        asked = _window_days(time_range)
+        days = min(asked, _MAX_WINDOW_DAYS)
         cache_key = f"recent_cves:{days}"
 
         t_start = time.monotonic()
         now = time.monotonic()
         cached = self._cache.get(cache_key)
-        if cached is not None and now < cached[1]:
-            vulns = cached[0]
+        if cached is not None and now < cached[2]:
+            vulns, capped, _ = cached
         else:
             api_key = self._api_key()
-            vulns = await self._fetch_window(api_key, days)
-            self._cache[cache_key] = (vulns, now + CACHE_TTL_SECONDS)
+            vulns, capped = await self._fetch_window(api_key, days)
+            self._cache[cache_key] = (vulns, capped, now + CACHE_TTL_SECONDS)
+
+        notes = list(capped)
+        if asked > days:
+            notes.insert(0, f"NVD takes at most {days} days; the {asked} asked for were cut to that")
 
         latency_ms = (time.monotonic() - t_start) * 1000
         log_tool_call(
@@ -310,7 +307,8 @@ class NVDAdapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(vulns),
             latency_ms=latency_ms,
-            status="ok",
+            status="partial" if notes else "ok",
+            error="; ".join(notes) or None,
         )
         return VulnFetchResult(
             vulns=vulns,
@@ -320,11 +318,12 @@ class NVDAdapter:
             record_count=len(vulns),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=["recent_cves"],
+            partial_failure=notes,
         )
 
     async def _fetch_window(
         self, api_key: str | None, days: int
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Fetch and paginate the last ``days`` of modified CVEs."""
         now_dt = datetime.now(timezone.utc)
         start_dt = now_dt - timedelta(days=days)
@@ -344,6 +343,7 @@ class NVDAdapter:
         seen = 0
         understood = 0
 
+        notes: list[str] = []
         async with self._make_client(api_key) as client:
             for _page in range(MAX_PAGES):
                 params = {**base_params, "startIndex": start_index}
@@ -389,6 +389,7 @@ class NVDAdapter:
                 # Loop exhausted MAX_PAGES without reaching total — surface the cap
                 # rather than silently returning a truncated slice.
                 if start_index < total:
+                    notes.append(capped_note("NVD", start_index, MAX_PAGES, total))
                     logger.warning(
                         "NVD result set capped at %d pages: retrieved %d of %d "
                         "CVEs for the %dd window. Narrow time_range for full coverage.",
@@ -405,4 +406,4 @@ class NVDAdapter:
             items_seen=seen,
             items_understood=understood,
         )
-        return vulns
+        return vulns, notes

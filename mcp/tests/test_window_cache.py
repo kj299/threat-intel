@@ -1,21 +1,34 @@
-"""One window's cached records must not answer for another window.
+"""Every feed must answer for the window it was asked for, or say it did not.
 
 OTX, GreyNoise and Intel 471 put ``time_range`` into the request and left it out
 of the cache key, so after a 7-day fetch a 30-day one was given the 7-day
 records for the rest of the hour, with nothing to say so. This asks every feed
 the server registers, so an adapter added later is covered without being named.
+
+The units are the other half. Each adapter read ``time_range`` for itself, so
+"3w" was seven days to NVD, no filter at all to GreyNoise and Intel 471, and an
+error to OTX. They now share ``parse_time_range``.
 """
 
 from __future__ import annotations
 
 import inspect
+import json
 import re
+from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
 import threat_intel_mcp.server as server
+from threat_intel_mcp.adapters import greynoise, intel471, nvd, otx
+from threat_intel_mcp.adapters.base import parse_time_range
+
+_SCHEMA = (
+    Path(__file__).parents[2] / "skills/cyber-threat-intel/schemas/output.schema.json"
+)
 
 _SOURCES = {s.adapter.name: s.adapter for s in server._FEED_SOURCES + server._VULN_SOURCES}
 
@@ -144,3 +157,110 @@ async def test_a_day_and_twenty_four_hours_are_one_window(name, quiet_upstream):
 
     assert await _requests(adapter, quiet_upstream, "24h")
     assert await _requests(adapter, quiet_upstream, "1d") == []
+
+
+def test_every_unit_the_skill_offers_is_read():
+    """The skill's schema decides which ranges a user may ask for."""
+    pattern = json.loads(_SCHEMA.read_text(encoding="utf-8"))["definitions"]["time_range"]["pattern"]
+    units = re.search(r"\(([a-z|]+)\)\$$", pattern)[1].split("|")
+
+    assert set(units) >= {"h", "d", "w", "mo"}
+    for unit in units:
+        assert re.fullmatch(pattern, f"3{unit}")
+        assert parse_time_range(f"3{unit}") == 3 * parse_time_range(f"1{unit}")
+
+
+@pytest.mark.parametrize(
+    ("time_range", "length"),
+    [
+        ("30m", timedelta(minutes=30)),
+        ("24h", timedelta(days=1)),
+        ("7d", timedelta(days=7)),
+        ("3w", timedelta(days=21)),
+        ("6mo", timedelta(days=180)),
+        (" 6 MO ", timedelta(days=180)),
+    ],
+)
+def test_lengths(time_range, length):
+    assert parse_time_range(time_range) == length
+
+
+@pytest.mark.parametrize("bad", ["", "all", "0d", "-7d", "7", "d", "1.5d", "7dd", "7y", "9" * 30 + "d", "9" * 5000 + "d"])
+def test_anything_else_is_a_caller_error(bad):
+    with pytest.raises(ValueError, match="Unrecognised time_range") as caught:
+        parse_time_range(bad)
+    assert len(str(caught.value)) < 250
+
+
+@_REUSE
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("longer", "in_days"), [("2w", "14d"), ("2mo", "60d")])
+@pytest.mark.parametrize("name", sorted(_SENDS_THE_WINDOW))
+async def test_weeks_and_months_are_sent_as_their_days(name, longer, in_days, quiet_upstream):
+    sent = await _requests(_fresh(name), quiet_upstream, longer)
+
+    assert sent and sent == await _requests(_fresh(name), quiet_upstream, in_days)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(_SENDS_THE_WINDOW))
+async def test_a_range_no_feed_can_read_is_refused_before_any_request(name, httpx_mock):
+    with pytest.raises(ValueError, match="Unrecognised time_range"):
+        await _fresh(name).fetch(time_range="last week")
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.asyncio
+async def test_nvd_says_when_it_cannot_look_back_that_far(httpx_mock: HTTPXMock):
+    httpx_mock.add_response(json=_QUIET)
+    adapter = _fresh("NVD")
+
+    assert (await adapter.fetch(time_range="120d")).partial_failure == []
+    # The same 120 days, from the cache, and still not the six months asked for.
+    [note] = (await adapter.fetch(time_range="6mo")).partial_failure
+    assert "120 days" in note and "180" in note
+
+
+def _endless(request: httpx.Request) -> httpx.Response:
+    """A full page, and always another one after it."""
+    page = [{"ip": "198.51.100.1", "classification": "malicious"}] * greynoise.PAGE_SIZE
+    return httpx.Response(
+        200,
+        json={
+            "count": 212_702,
+            # GreyNoise
+            "data": page,
+            "scroll": "more",
+            # OTX
+            "results": [{"name": "p", "indicators": []}] * otx.PAGE_SIZE,
+            "next": "https://otx.alienvault.com/api/v1/pulses/subscribed?page=2",
+            # Intel 471
+            "indicators": [{"data": {}}] * intel471.PAGE_COUNT,
+            "cursorNext": "more",
+            # NVD
+            "vulnerabilities": [{"cve": {}}] * 2,
+            "resultsPerPage": nvd.PAGE_SIZE,
+            "totalResults": 212_702,
+        },
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "read"),
+    [
+        ("AlienVault OTX", "200 of 212,702"),
+        ("GreyNoise", "300 of 212,702"),
+        ("Intel 471", "300 records"),
+        ("NVD", "10,000 of 212,702"),
+    ],
+)
+async def test_a_fetch_that_stopped_at_its_page_limit_says_so(name, read, httpx_mock: HTTPXMock):
+    """GreyNoise read 300 of 212,702 hosts and reported a complete fetch. Said
+    again for a cached answer, which is no more complete than the first."""
+    httpx_mock.add_callback(_endless, is_reusable=True)
+    adapter = _fresh(name)
+
+    for _ in range(2):
+        [note] = (await adapter.fetch(time_range="30d")).partial_failure
+        assert read in note and "page" in note

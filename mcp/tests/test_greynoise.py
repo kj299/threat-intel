@@ -84,9 +84,14 @@ class TestHelpers:
     def test_fewer_hours_than_greynoise_takes_are_widened(self):
         assert _time_range_to_gnql("12h") == "last_seen:24h"
 
-    def test_time_range_to_gnql_other_units_are_none(self):
-        assert _time_range_to_gnql("all") is None
-        assert _time_range_to_gnql("24h\nclassification:benign") is None
+    def test_weeks_and_months_become_days(self):
+        assert _time_range_to_gnql("3w") == "last_seen:21d"
+        assert _time_range_to_gnql("6mo") == "last_seen:180d"
+
+    @pytest.mark.parametrize("bad", ["all", "24h\nclassification:benign", "0d"])
+    def test_a_range_it_cannot_read_never_reaches_the_query(self, bad):
+        with pytest.raises(ValueError, match="time_range"):
+            _time_range_to_gnql(bad)
 
     def test_to_rfc3339_promotes_bare_date(self):
         assert _to_rfc3339("2026-06-30") == "2026-06-30T00:00:00+00:00"
@@ -146,13 +151,12 @@ class TestFetch:
 
     @pytest.mark.asyncio
     async def test_time_range_folds_into_query(self, adapter, httpx_mock: HTTPXMock):
-        # A range in neither days nor hours omits the last_seen filter entirely.
         httpx_mock.add_response(
             url=_GNQL_URL,
-            match_params=_params("classification:malicious"),
+            match_params=_params("classification:malicious last_seen:90d"),
             json={"data": [], "complete": True},
         )
-        result = await adapter.fetch(time_range="all")
+        result = await adapter.fetch(time_range="3mo")
         assert result.record_count == 0
 
     @pytest.mark.asyncio

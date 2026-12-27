@@ -12,7 +12,6 @@ import io
 import ipaddress
 import logging
 import math
-import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -22,7 +21,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialNotFoundError
-from .base import FetchResult
+from .base import FetchResult, parse_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +31,9 @@ FEED_TYPES: dict[str, str] = {"recent_iocs": _FEED_URL}
 DEFAULT_FEED_TYPES = list(FEED_TYPES.keys())
 
 CACHE_TTL_SECONDS = 900
+
+# The furthest back get_iocs goes.
+_MAX_DAYS = 7
 
 _MIN_COLS = 10  # need at least through confidence_level (col 9)
 
@@ -186,16 +188,13 @@ class ThreatFoxAdapter:
                 f"Unknown feed_type(s): {unknown}. Valid: {list(FEED_TYPES.keys())}"
             )
 
-        match = re.fullmatch(r"([1-9][0-9]*)([mhdw])", time_range)
-        if not match:
-            raise ValueError("time_range must be a positive integer followed by m, h, d or w")
-        seconds = int(match[1]) * {"m": 60, "h": 3600, "d": 86400, "w": 604800}[match[2]]
-        days = min(7, math.ceil(seconds / 86400))
+        window = parse_time_range(time_range)
+        days = min(_MAX_DAYS, math.ceil(window / timedelta(days=1)))
         # Validate current credential availability even on cache hits.
         self._auth_header()
         t_start = time.monotonic()
         now = datetime.now(timezone.utc)
-        cutoff = now - timedelta(seconds=min(seconds, 604800))
+        cutoff = now - min(window, timedelta(days=_MAX_DAYS))
         cached = self._cache.get(days)
         if cached is not None and time.monotonic() < cached[1]:
             records, _, retrieved_at = cached
@@ -213,7 +212,7 @@ class ThreatFoxAdapter:
         iocs = [ioc.copy() for ioc in records
                 if cutoff <= datetime.fromisoformat(ioc["first_seen"]) <= now]
         partial = []
-        if seconds > 604800:
+        if window > timedelta(days=_MAX_DAYS):
             partial.append("ThreatFox get_iocs supports at most 7 days; requested window truncated")
         latency_ms = (time.monotonic() - t_start) * 1000
         log_tool_call("threatfox_fetch_iocs",

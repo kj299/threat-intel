@@ -29,7 +29,7 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, capped_note, guard_parsed, parse_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -144,26 +144,6 @@ def _normalize_indicator(ind: dict[str, Any], *, pulse_name: str = "") -> dict[s
     return result
 
 
-def _parse_window(time_range: str) -> timedelta:
-    """Parse a time_range string like '7d' or '24h' into the length of the window."""
-    time_range = time_range.strip().lower()
-
-    if time_range.endswith("d"):
-        days = int(time_range[:-1])
-        return timedelta(days=days)
-    if time_range.endswith("h"):
-        hours = int(time_range[:-1])
-        return timedelta(hours=hours)
-    if time_range.endswith("m"):
-        minutes = int(time_range[:-1])
-        return timedelta(minutes=minutes)
-
-    raise ValueError(
-        f"Unrecognised time_range format: {time_range!r}. "
-        "Expected format like '7d', '24h', or '30m'."
-    )
-
-
 class OTXAdapter:
     """Adapter for AlienVault OTX subscribed-pulse feed."""
 
@@ -174,7 +154,7 @@ class OTXAdapter:
         self._credentials = credentials
         # In-process cache keyed by the window's length: `modified_since` bounds
         # what OTX returns, so one window's pulses do not answer for another's.
-        self._cache: dict[timedelta, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[timedelta, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
         api_key = self._credentials.get("otx", "api_key")
@@ -196,7 +176,7 @@ class OTXAdapter:
         """Fetch indicators from OTX subscribed pulses modified within time_range.
 
         Args:
-            time_range: Lookback window, e.g. "7d" or "24h".
+            time_range: Lookback window, e.g. "24h", "7d", "3w" or "6mo".
             feed_types: Accepted for interface compatibility; OTX does not use this.
 
         Returns:
@@ -204,7 +184,7 @@ class OTXAdapter:
         """
         t_start = time.monotonic()
 
-        window = _parse_window(time_range)
+        window = parse_time_range(time_range)
         since_iso = (datetime.now(timezone.utc) - window).strftime("%Y-%m-%dT%H:%M:%S")
 
         # OTX has a single feed, so any upstream failure is a total failure.
@@ -212,7 +192,7 @@ class OTXAdapter:
         # policy, and swallowing here would blind it (issue #56).
         try:
             async with self._make_client() as client:
-                iocs = await self._fetch_subscribed(client, since_iso, window)
+                iocs, notes = await self._fetch_subscribed(client, since_iso, window)
         except Exception as exc:
             log_tool_call(
                 "otx_fetch_iocs",
@@ -231,7 +211,8 @@ class OTXAdapter:
             {"time_range": time_range, "modified_since": since_iso},
             record_count=len(iocs),
             latency_ms=latency_ms,
-            status="ok",
+            status="partial" if notes else "ok",
+            error="; ".join(notes) or None,
         )
 
         return FetchResult(
@@ -242,12 +223,12 @@ class OTXAdapter:
             record_count=len(iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=["subscribed"],
-            partial_failure=[],
+            partial_failure=notes,
         )
 
     async def _fetch_subscribed(
         self, client: httpx.AsyncClient, since_iso: str, window: timedelta
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Fetch all pages of subscribed pulses, using the in-process cache.
 
         Args:
@@ -257,17 +238,17 @@ class OTXAdapter:
                 itself moves with the clock and would never match twice.
 
         Returns:
-            List of normalised ioc_network dicts.
+            The normalised ioc_network dicts, and why they are not all of them.
         """
         now = time.monotonic()
 
         if window in self._cache:
-            cached_iocs, expiry = self._cache[window]
+            cached_iocs, cached_notes, expiry = self._cache[window]
             if now < expiry:
                 logger.debug(
                     "OTX cache hit: records=%d", len(cached_iocs)
                 )
-                return cached_iocs
+                return cached_iocs, cached_notes
 
         iocs: list[dict[str, Any]] = []
         base_url = f"{_API_BASE}/pulses/subscribed"
@@ -313,7 +294,11 @@ class OTXAdapter:
             if next_url is None:
                 break
 
+        notes: list[str] = []
         if pages_fetched >= MAX_PAGES and next_url:
+            notes.append(
+                capped_note("OTX pulses", seen, MAX_PAGES, data.get("count"))
+            )
             logger.warning(
                 "OTX pagination limit reached (%d pages); some pulses may be omitted.",
                 MAX_PAGES,
@@ -327,6 +312,6 @@ class OTXAdapter:
             items_understood=understood,
         )
 
-        self._cache[window] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[window] = (iocs, notes, now + CACHE_TTL_SECONDS)
         logger.info("OTX cached: records=%d pages=%d", len(iocs), pages_fetched)
-        return iocs
+        return iocs, notes

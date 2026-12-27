@@ -423,7 +423,7 @@ Two of them are there because a live call disproved a belief, which is the best 
    repository secret) and keep the recording under the 4 MB ceiling `tests/test_vcr_harness.py`
    enforces. A feed whose key is not configured cannot be recorded (#169) — that is a known gap, not
    an exemption.
-10. **Test with `pytest-httpx`** — no live calls in CI. Mock the documented response, assert normalization, pagination stop, cache reuse, the total-failure `raise`, and (if the key is in the URL) that it never appears in `caplog`. See `tests/test_shodan.py` for the full set. Your new single-feed tool is covered by the parametrized malformed-body guard in `tests/test_server_smoke.py` once you add it to that file's tool lists, which its registration test forces you to do — that guard is what catches the "raised `ValueError` on a bad body" mistake. If your request carries `time_range`, the cache key must carry it too: `tests/test_window_cache.py` reads every registered feed and fails when one window's cached records answer for another.
+10. **Test with `pytest-httpx`** — no live calls in CI. Mock the documented response, assert normalization, pagination stop, cache reuse, the total-failure `raise`, and (if the key is in the URL) that it never appears in `caplog`. See `tests/test_shodan.py` for the full set. Your new single-feed tool is covered by the parametrized malformed-body guard in `tests/test_server_smoke.py` once you add it to that file's tool lists, which its registration test forces you to do — that guard is what catches the "raised `ValueError` on a bad body" mistake. If your request carries `time_range`, read it with `parse_time_range` from `adapters/base.py` (`m`, `h`, `d`, `w`, and `mo` as 30 days; anything else is a `ValueError`) and put it in the cache key. When the vendor will not look back that far, or the page limit stops the fetch early, say so in `partial_failure` (`capped_note` words the second). `tests/test_window_cache.py` holds every registered feed that sends a window to the first two.
 
 ### API contract for each paid subscription source
 
@@ -482,7 +482,7 @@ Rotate a feed's credential without downtime:
 
 1. **Issue** the new key in the provider's console (most allow two live keys during overlap).
 2. **Store** it: env mode — update the env var and restart the server; Vault mode — `vault kv put secret/<adapter>/api_key api_key=<new-key>` (KV v2 keeps the prior version, so rollback is `vault kv rollback -mount=secret <adapter>/api_key`). Multi-field protocol creds rotate the same way, key by key.
-3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`), not `unverified`.
+3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`; GreyNoise: `partial` whenever more hosts match than its page limit reads, which is the usual case), not `unverified`.
 4. **Revoke** the old key once traffic is confirmed on the new one.
 
 The server fetches credentials lazily per client, so Vault rotations are picked up on the next fetch without a restart; env-var rotations require a restart.
@@ -567,7 +567,7 @@ tests/
 ├── test_nvd.py            NVD adapter tests (incl. optional-key + provider-outage paths)
 ├── test_vulncheck.py      VulnCheck KEV adapter tests
 ├── test_vulns.py          Vuln pipeline: validate / sanitize / dedup / fan-out tests
-├── test_window_cache.py   One time range's cached records never answer for another, over every feed
+├── test_window_cache.py   Every feed answers for the time range asked for, or says it did not
 ├── test_stix_patterns.py  STIX pattern extractor tests
 ├── test_fanout.py         Fan-out merge / dedup / degrade tests (fake adapters)
 ├── test_resilience.py     Circuit breaker + backoff retry tests
