@@ -87,7 +87,7 @@ A 7-day NVD window is four pages of ~2000 verbose CVE records — the first
 successful recording produced a **40 MB** `nvd.yaml`. Committed cassettes are
 permanent, and every re-recording adds that again, so `shrink_nvd_cassette` in
 `mcp/scripts/record_cassettes.py` trims each page's `vulnerabilities` array to about
-28 entries (1.8% of the original). `TestCassetteSize` enforces a 4 MB ceiling.
+28 entries (1.7% of the original). `TestCassetteSize` enforces a 4 MB ceiling.
 
 **`resultsPerPage` and `totalResults` are left exactly as NVD sent them.** That
 is load-bearing, not tidiness: the adapter advances with
