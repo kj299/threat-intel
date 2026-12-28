@@ -17,7 +17,7 @@ Both files embed the essentials of what is split across `skills/cyber-threat-int
 - Threat scoring formula and P1–P5 priority mapping
 - All 6 personas, and the section lists of the four fixed templates (Executive Brief, Technical Report, SOC IOC Package, Personal Security Guide)
 - Compliance framework mappings (NIST CSF, ISO 27001, PCI DSS, DORA, NYDFS, SOX, GDPR)
-- Output sections, the optional `build_iocs_and_queries` toggle, and the Appendix A Source Coverage Ledger template
+- Output sections, the optional "Build IOCs and detection queries" input, and the Appendix A Source Coverage Ledger template
 
 ## What's intentionally not included
 

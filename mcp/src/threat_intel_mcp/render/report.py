@@ -40,8 +40,8 @@ import re
 from urllib.parse import urlsplit
 
 _INSTALL_HINT = (
-    "rendering a markdown report needs markdown-it-py: "
-    "pip install 'threat-intel-mcp[report]'"
+    "rendering a markdown report needs markdown-it-py. "
+    'From the repository root: pip install -e "mcp[report]"'
 )
 
 _HEADER_KEYS = ("Generated", "Coverage", "Time Range", "Scope", "Persona")

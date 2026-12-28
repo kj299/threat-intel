@@ -55,7 +55,7 @@ Copy-Item -Recurse -Force skills\cyber-threat-intel .claude\skills\
 
 ### Use as-is from this repo
 
-If you've cloned this repo and want to invoke the skill in-place, the standard Claude Code discovery paths are `~/.claude/skills/` and `<workdir>/.claude/skills/`. A `<repo>/skills/` directory is not on the default search path, but the repo is a plugin: run `claude --plugin-dir .` at the root and invoke `/threat-intel:cyber-threat-intel` (this also starts the bundled MCP server). Otherwise, copy the skill into one of the standard locations as shown above.
+If you've cloned this repo and want to invoke the skill in-place, the standard Claude Code discovery paths are `~/.claude/skills/` and `<workdir>/.claude/skills/`. A `<repo>/skills/` directory is not on the default search path, but the repo is a plugin: run `claude --plugin-dir .` at the root and invoke `/threat-intel:cyber-threat-intel`. This also starts the bundled MCP server, once its package is installed (`pip install -e mcp`); without it the skill still works, on training data alone. Otherwise, copy the skill into one of the standard locations as shown above.
 
 ---
 
@@ -260,7 +260,7 @@ The `mcp/` directory contains `threat-intel-mcp`, an [MCP](https://modelcontextp
 
 **Have a paid API of your own?** Connect it with a settings file and no code: see [Add your own API](docs/add-your-own-api.md).
 
-Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and a self-contained executive HTML renderer (`python -m threat_intel_mcp.render`).
+Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and `python -m threat_intel_mcp.render`, which turns a report (markdown) or an executive overview (JSON) into one [self-contained HTML page](mcp/README.md#rendering-a-markdown-report).
 
 ```bash
 cd mcp
@@ -277,6 +277,8 @@ export NVD_API_KEY=...        # optional — NVD works without a key at a lower 
 export VULNCHECK_API_KEY=...  # required for VulnCheck KEV (free community account)
 export ABUSECH_AUTH_KEY=...   # required for URLhaus and ThreatFox; optional for Feodo Tracker
 export PULSEDIVE_API_KEY=...
+# Your own APIs, if you added any (docs/add-your-own-api.md):
+# export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json CUSTOM_<ID>_API_KEY=...
 # Several sources need no key at all — see "Nothing here needs a key to start" below
 python -m threat_intel_mcp   # stdio transport; wire into Claude Code via .mcp.json (below)
 ```
@@ -299,11 +301,10 @@ Configure in Claude Code (`claude mcp add -s project` writes this to the project
         "ANYRUN_API_KEY": "API-Key your-anyrun-token",
         "INTEL471_EMAIL": "you@example.com", "INTEL471_API_KEY": "your-intel471-key",
         "CENSYS_API_ID": "your-censys-id", "CENSYS_API_SECRET": "your-censys-secret",
-                "VULNCHECK_API_KEY": "your-vulncheck-key",
+        "VULNCHECK_API_KEY": "your-vulncheck-key",
         "NVD_API_KEY": "your-nvd-key",
         "ABUSECH_AUTH_KEY": "your-abusech-key",
         "PULSEDIVE_API_KEY": "your-pulsedive-key"
-
       }
     }
   }
@@ -320,11 +321,12 @@ See [`mcp/README.md`](mcp/README.md) for full setup, Vault credentials, and feed
 
 **Nothing here needs a key to start.** The skill itself takes none, and six sources support unauthenticated access: Feodo Tracker and OpenPhish (IOCs), CISA KEV and NVD (CVEs), and the EPSS and OSV.dev CVE enrichments — Feodo Tracker and NVD use a key when one is set. Availability is verified per fetch, not inferred from key requirements. Keys only widen coverage — an adapter with no credential degrades to `unverified` and says so in the report's Coverage Ledger rather than failing.
 
-There are **two kinds of credential**, and they do not go in the same place:
+There are **three kinds of credential**, and they do not go in the same place:
 
 | | What | Where it goes |
 |---|---|---|
 | **Feed keys** | The 15 adapter credentials (`NVD_API_KEY`, `VULNCHECK_API_KEY`, `ABUSECH_AUTH_KEY`, `PULSEDIVE_API_KEY`, …) | Locally, your environment; in a fork, repository secrets — read by `record-cassettes`, `live-feed-check`, `scheduled-report`'s `prefetch` job, `daily-feeds-prefetch` (manual-only) and, for `ABUSECH_AUTH_KEY` alone, `threatfox-prefetch` |
+| **Keys for APIs you add** | `CUSTOM_<ID>_API_KEY` and the like; `python -m threat_intel_mcp.custom check` names them ([guide](docs/add-your-own-api.md)) | Locally only: your environment or Vault. No workflow reads them |
 | **Model credential** | `CLAUDE_CODE_OAUTH_TOKEN` *or* `ANTHROPIC_API_KEY` — only if you run the report workflow | Your fork's secrets for `scheduled-report` |
 
 **Never put a feed key in the agent's job** — CI fails the PR if you do. `scheduled-report.yml` runs an agent whose job is reading untrusted feed content and whose output is published, so any credential in its environment is reachable by a prompt injection and can leave in the published report. That is why the credentials sit in a *separate `prefetch` job* which runs a fixed script and hands the agent a data file: jobs get separate runners, so the agent's machine never holds a key. Same secrets, categorically different blast radius.
@@ -351,7 +353,7 @@ The commonest surprise: **Actions secrets only exist inside a running workflow.*
 
 **In a fork:** *Settings → Secrets and variables → Actions → New repository secret*. Fork secrets are not inherited from upstream — you create your own, and only the ones you want.
 
-Best first four, all free: **AbuseIPDB**, **AlienVault OTX**, **VulnCheck** (a second KEV catalogue, broader than CISA's), and an **NVD key** (which lifts NVD from 5 to 50 requests/30s). Gotchas worth knowing before you debug one: the secret's name must match the env var exactly — five once did not, and went unread for weeks — ANY.RUN's value includes its `API-Key ` prefix, Censys and Intel 471 are *two* secrets each and fail credential resolution if only half is set, and NVD's key is optional while VulnCheck's is not.
+Best first four, all free: **AbuseIPDB**, **AlienVault OTX**, **VulnCheck** (a second KEV catalogue, broader than CISA's), and an **NVD key** (which lifts NVD from 5 to 50 requests/30s). Gotchas worth knowing before you debug one: give each secret the env var's exact name — five once differed, and went unread for weeks — ANY.RUN's value includes its `API-Key ` prefix, Censys and Intel 471 are *two* secrets each and fail credential resolution if only half is set, and NVD's key is optional while VulnCheck's is not.
 
 Deeper: [local setup and Vault](mcp/README.md#2-set-your-api-keys) · [why feed keys are isolated](docs/report-runbook.md#feed-credentials-do-not-go-in-this-workflow) · [the model credential](docs/report-runbook.md#how-reports-are-generated)
 
@@ -392,7 +394,7 @@ How they're generated, how to run one (including wiring the MCP server for live-
 
 ## Architecture
 
-See [docs/architecture.md](docs/architecture.md) for a Mermaid flowchart showing the full data flow: User → Skill → MCP Server → CredentialProvider → Adapters (IOC feeds Q-Feeds, AbuseIPDB, AlienVault OTX, Shodan, GreyNoise, ANY.RUN, Intel 471, Censys, ThreatFox, OpenPhish, URLhaus, Feodo Tracker, Pulsedive; CVE feeds CISA KEV, NVD, VulnCheck KEV; enrichment VirusTotal, EPSS, OSV) → external feed APIs → normalize.py / vulns.py → FetchResult / VulnFetchResult → report output.
+See [docs/architecture.md](docs/architecture.md) for a Mermaid flowchart showing the full data flow: User → Skill → MCP Server → CredentialProvider → Adapters (IOC feeds Q-Feeds, AbuseIPDB, AlienVault OTX, Shodan, GreyNoise, ANY.RUN, Intel 471, Censys, ThreatFox, OpenPhish, URLhaus, Feodo Tracker, Pulsedive; CVE feeds CISA KEV, NVD, VulnCheck KEV; enrichment VirusTotal, EPSS, OSV; and [APIs you add](docs/add-your-own-api.md)) → external feed APIs → normalize.py / vulns.py → FetchResult / VulnFetchResult → report output.
 
 ---
 

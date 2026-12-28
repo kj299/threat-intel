@@ -311,12 +311,12 @@ def test_the_package_does_not_import_the_markdown_parser_until_a_page_is_rendere
 
 def test_a_missing_parser_gives_an_actionable_error(monkeypatch, tmp_path, capsys):
     monkeypatch.setitem(sys.modules, "markdown_it", None)  # makes `import markdown_it` fail
-    with pytest.raises(RuntimeError, match=r"threat-intel-mcp\[report\]"):
+    with pytest.raises(RuntimeError, match=r"mcp\[report\]"):
         render_report_page("## x", now=_NOW)
     src = tmp_path / "r.md"
     src.write_text("## x\n", encoding="utf-8")
     assert main([str(src)]) == 3
-    assert "threat-intel-mcp[report]" in capsys.readouterr().err
+    assert 'pip install -e "mcp[report]"' in capsys.readouterr().err
 
 
 # --- CLI ---------------------------------------------------------------------------

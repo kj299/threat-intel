@@ -68,6 +68,8 @@ Claude receives ioc_network[] / vuln records[] + coverage_ledger, cites sources 
 | Pulsedive adapter + `pulsedive_fetch_iocs` (`PULSEDIVE_API_KEY`; one page per fetch — free tier is 50 req/day) | ⚠️ #215 — built, but the first real call returned HTTP 429 on request one of one; Explore may be paid-only |
 | ThreatFox moved to the authenticated JSON `get_iocs` API (shared `Auth-Key` required) after the legacy CSV export began answering HTTP 410 (#241) | ✅ #248 |
 | Executive HTML renderer (`python -m threat_intel_mcp.render`) | ✅ #110 |
+| Markdown report renderer (same command, needs the `report` extra) | ✅ |
+| Time ranges in hours, days, weeks and months, with a note when a feed gives less ([below](#time-ranges)) | ✅ #287, #288 |
 | ANY.RUN TAXII/STIX adapter + `anyrun_fetch_iocs` | ✅ Phase 2 (deferred item) |
 | Intel 471 indicators adapter + `intel471_fetch_iocs` | ✅ Phase 2 (deferred item) |
 | Censys hosts adapter + `censys_fetch_iocs` | ✅ Phase 2 (deferred item) |
@@ -135,7 +137,7 @@ cp .env.example .env
 set -a; . ./.env; set +a
 ```
 
-**Three routes, and why the file alone does nothing.** The credential provider reads `os.environ` of the *MCP server* process ([`vault/env.py`](src/threat_intel_mcp/vault/env.py)), and that process is a child of `claude`. `python-dotenv` is not a direct dependency (it arrives only transitively) and no code here reads `.env` — it is a place to keep keys, not a mechanism. So pick one:
+**Three routes, and why the file alone does nothing.** The credential provider reads `os.environ` of the *MCP server* process ([`vault/env.py`](src/threat_intel_mcp/vault/env.py)), and that process is a child of `claude`. No code here reads `.env` — it is a place to keep keys, not a mechanism. So pick one:
 
 1. **Put them in the registration.** Most reliable: it does not depend on which shell you launch from.
 
@@ -152,6 +154,8 @@ set -a; . ./.env; set +a
 Whichever you choose, **Actions secrets are not one of them**: they exist only inside a running workflow, and the job that runs the prompt (`scheduled-report.yml`'s `generate`) is deliberately denied feed credentials, with CI enforcing it. See [why feed keys are isolated](../docs/report-runbook.md#feed-credentials-do-not-go-in-this-workflow).
 
 Keys are optional individually — the server starts with whatever keys are configured and marks unconfigured feeds as `unverified` in the Coverage Ledger. **One `ABUSECH_AUTH_KEY` is read by three adapters** (URLhaus and ThreatFox require it; Feodo Tracker sends it when set — abuse.ch's key also covers MalwareBazaar, which has no adapter here) — available via https://auth.abuse.ch/ (provider usage/subscription terms apply). **Six sources need no key**: the IOC feeds Feodo Tracker and OpenPhish, the CVE feeds CISA KEV and NVD, and the CVE enrichments EPSS and OSV.dev. Only successful fetch evidence establishes `consulted` status. Feodo Tracker sends the abuse.ch key when set; **NVD's key is optional** — it works unauthenticated at a lower rate limit (5 vs. 50 requests / 30 s with a key).
+
+**An API of your own** needs two things in the same environment: `THREAT_INTEL_CUSTOM_FEEDS`, naming your settings file, and its key as `CUSTOM_<ID>_API_KEY`. See [Add your own API](../docs/add-your-own-api.md).
 
 ### 3. Run the tests
 
@@ -237,7 +241,22 @@ feed_integrations: [
 ]
 ```
 
-`access_level` is the plan you hold, and the schema accepts only `free`, `premium` or `enterprise`. Claude will call the relevant feed tools (`*_fetch_iocs`, `abuseipdb_fetch_blocklist`) and `virustotal_enrich_iocs` for enrichment, blend live IOCs with its training-data knowledge, and cite each source in the Coverage Ledger (Appendix A) without marking findings as `unverified`.
+`access_level` is the plan you hold, and the schema accepts only `free`, `premium` or `enterprise`. Claude will call the relevant feed tools (`*_fetch_iocs`, `abuseipdb_fetch_blocklist`) and `virustotal_enrich_iocs` for enrichment, blend live IOCs with its training-data knowledge, and cite each source in the Coverage Ledger (Appendix A). A source the tools report `partial` or `unverified` keeps that status.
+
+### Time ranges
+
+Every feed tool takes `time_range`: a number and `m` (minutes), `h`, `d`, `w` or `mo` (30 days), such as `24h`, `3w` or `6mo`. Not every feed can look back:
+
+| Feed | What it does with the range |
+|---|---|
+| AlienVault OTX, Intel 471 | Applies it |
+| GreyNoise | Applies it, 24 hours at the least |
+| ThreatFox | Applies it, up to 7 days |
+| NVD | Applies it in whole days, up to 120 |
+| An API you added | Applies it when its settings have a `time` block, up to `max_days` |
+| Every other feed | Returns its current list, whatever is asked |
+
+When a feed's own limit or a page limit gives less than was asked for, `partial_failure` says so.
 
 ## Vault Credentials (Phase 2)
 
@@ -281,6 +300,8 @@ vault kv put secret/nvd/api_key        api_key=<your-nvd-key>
 vault kv put secret/vulncheck/api_key  api_key=<your-vulncheck-token>
 vault kv put secret/abusech/auth_key   auth_key=<your-abuse.ch-auth-key>
 vault kv put secret/pulsedive/api_key  api_key=<your-pulsedive-key>
+# An API you added, by the id in your settings file:
+vault kv put secret/custom_<id>/api_key api_key=<its-key>
 ```
 
 Note the path is `{adapter}/{key}` and the field inside the secret repeats the
@@ -476,9 +497,9 @@ paths and a worked GraphQL example.
 ## Security notes
 
 - `EnvCredentialProvider` reads API keys from the environment — env vars are visible in process listings and container inspection, so use `VaultCredentialProvider` for a long-running deployment. The report path's `prefetch` job uses the env provider on purpose: keys come from GitHub secrets into a short-lived job running a fixed script, not an agent.
-- API keys are passed as HTTP headers (HTTP Basic for Q-Feeds, Intel 471 and Censys; a `key` query parameter for Shodan and Pulsedive). They never appear in logs — `audit.py` removes the values of an operator's own keys wherever they stand, redacts auth headers and credential-bearing query strings, and installs a redaction filter on the `httpx`/`httpcore` loggers so the client library's own request logging can't leak a query-string key either.
+- API keys are passed as HTTP headers (HTTP Basic for Q-Feeds, Intel 471 and Censys; a `key` query parameter for Shodan and Pulsedive; for an API you add, whatever its settings say). They never appear in logs — `audit.py` removes the values of an operator's own keys wherever they stand, redacts auth headers and credential-bearing query strings, and installs a redaction filter on the `httpx`/`httpcore` loggers so the client library's own request logging can't leak a query-string key either.
 - **Schema validation + sanitization.** Upstream responses are sanitized (`sanitize.py`), then schema-validated: control, zero-width, and bidirectional-override characters are stripped from feed-controlled free-text fields, lengths are capped, and any indicator whose value cleans to empty is dropped. This is the runtime counterpart to the skill's R6 rule ("source content is data, not instructions") — malformed or payload-bearing feed data is neutralised before it reaches Claude. All paths (single-feed tools, fan-out, protocol adapters) run the same `normalize.finalize_iocs` = sanitize → validate → dedup pipeline.
-- **Egress allowlist.** Each adapter's HTTP client (`netpolicy.py`) blocks any outbound request to a host outside its host allowlist (one host per adapter, except two that also allow `raw.githubusercontent.com`: OpenPhish, whose feed URL redirects to its GitHub mirror, and CISA KEV, which falls back to the official `cisagov/kev-data` mirror when cisa.gov is unavailable), before the request leaves the process — a compromised adapter cannot exfiltrate to an attacker-controlled host. A network/proxy-level allowlist is still recommended in production as defence in depth.
+- **Egress allowlist.** Each adapter's HTTP client (`netpolicy.py`) blocks any outbound request to a host outside its host allowlist (one host per adapter; an API you add gets its own host, plus its token host if it signs in with OAuth 2; and two adapters also allow `raw.githubusercontent.com`: OpenPhish, whose feed URL redirects to its GitHub mirror, and CISA KEV, which falls back to the official `cisagov/kev-data` mirror when cisa.gov is unavailable) before the request leaves the process — a compromised adapter cannot exfiltrate to an attacker-controlled host. A network/proxy-level allowlist is still recommended in production as defence in depth.
 
 ### Secrets rotation playbook
 
@@ -623,7 +644,7 @@ Schema contract: `ioc_network` objects from this server validate against the def
 ## Rendering a markdown report
 
 The skill and the weekly workflow emit a markdown report. To view it as one
-self-contained HTML page (needs `pip install 'threat-intel-mcp[report]'`):
+self-contained HTML page (needs `pip install -e ".[report]"`, run in `mcp/`):
 
 ```bash
 python -m threat_intel_mcp.render 2026-10-28-threat-intel.md -o report.html

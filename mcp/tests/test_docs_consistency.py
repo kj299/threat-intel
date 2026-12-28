@@ -60,6 +60,18 @@ def _prose_docs() -> list[pathlib.Path]:
     return docs
 
 
+def test_nothing_says_to_install_this_package_by_name():
+    """It is not on PyPI, so `pip install threat-intel-mcp` fails, and would run
+    a stranger's code the day someone registers the name. One README line and the
+    renderer's own error message said it."""
+    by_name = re.compile(r"pip3? install [^\n`|]*?(?<![\w./-])threat[-_]intel[-_]mcp\b")
+    assert by_name.search("pip install 'threat-intel-mcp[report]'")
+    assert not by_name.search('pip install -e "mcp[report]"')
+    sources = [*_prose_docs(), *(_REPO_ROOT / "mcp" / "src").rglob("*.py")]
+    found = [p.relative_to(_REPO_ROOT).as_posix() for p in sources if by_name.search(p.read_text(encoding="utf-8"))]
+    assert found == []
+
+
 def _adapter_modules() -> set[str]:
     """Every adapter module, which is the honest denominator for cassettes.
 
