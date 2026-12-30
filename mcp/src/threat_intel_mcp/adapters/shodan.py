@@ -38,7 +38,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, capped_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ class ShodanAdapter:
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
         # Simple in-process cache keyed by feed_type.
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -169,13 +169,15 @@ class ShodanAdapter:
         t_start = time.monotonic()
         all_iocs: list[dict[str, Any]] = []
         failed: list[str] = []
+        notes: list[str] = []
         last_exc: Exception | None = None
 
         async with self._make_client() as client:
             for feed_type in requested:
                 try:
-                    iocs = await self._fetch_feed(client, api_key, feed_type)
+                    iocs, capped = await self._fetch_feed(client, api_key, feed_type)
                     all_iocs.extend(iocs)
+                    notes.extend(capped)
                 except Exception as exc:
                     # The API key rides in the query string: log the exception
                     # TYPE only, never its message (httpx messages embed URLs).
@@ -208,8 +210,8 @@ class ShodanAdapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(all_iocs),
             latency_ms=latency_ms,
-            status="partial" if failed else "ok",
-            error=f"failed feed_types: {failed}" if failed else None,
+            status="partial" if failed or notes else "ok",
+            error="; ".join([f"failed feed_types: {failed}"] * bool(failed) + notes) or None,
         )
 
         return FetchResult(
@@ -220,25 +222,26 @@ class ShodanAdapter:
             record_count=len(all_iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=fetched,
-            partial_failure=failed,
+            partial_failure=failed + notes,
         )
 
     async def _fetch_feed(
         self, client: httpx.AsyncClient, api_key: str, feed_type: str
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Fetch up to MAX_PAGES of one feed type, using the in-process cache."""
         now = time.monotonic()
         cached = self._cache.get(feed_type)
         if cached is not None:
-            cached_iocs, expiry = cached
+            cached_iocs, cached_notes, expiry = cached
             if now < expiry:
                 logger.debug(
                     "Cache hit: feed_type=%s records=%d", feed_type, len(cached_iocs)
                 )
-                return cached_iocs
+                return cached_iocs, cached_notes
 
         query = FEED_TYPES[feed_type]
         iocs: list[dict[str, Any]] = []
+        capped: list[str] = []
         # Totals across the whole paginated fetch: an empty final page is
         # normal termination, not a format break.
         envelope_found = False
@@ -256,7 +259,7 @@ class ShodanAdapter:
                 params={"key": api_key, "query": query, "page": page},
             )
             resp.raise_for_status()
-            body = resp.json()
+            body = read_json(resp, "Shodan")
             envelope_found = envelope_found or "matches" in body
             matches = body.get("matches") or []
             # A match carrying an ip_str is a row we read, whether or not the
@@ -274,6 +277,8 @@ class ShodanAdapter:
 
             if len(matches) < PAGE_SIZE:
                 break
+        else:
+            capped.append(capped_note("Shodan", seen, MAX_PAGES, body.get("total")))
 
         guard_parsed(
             "Shodan",
@@ -283,6 +288,6 @@ class ShodanAdapter:
             items_understood=understood,
         )
 
-        self._cache[feed_type] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[feed_type] = (iocs, capped, now + CACHE_TTL_SECONDS)
         logger.info("Shodan cached: feed_type=%s records=%d", feed_type, len(iocs))
-        return iocs
+        return iocs, capped

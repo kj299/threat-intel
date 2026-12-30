@@ -70,7 +70,7 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from .base import UpstreamFormatError
+from .base import UpstreamFormatError, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -360,7 +360,7 @@ class OSVAdapter:
         if resp.status_code == 404:
             raise _NotFound(identifier)
         resp.raise_for_status()
-        body = resp.json()
+        body = read_json(resp, "OSV")
         if not isinstance(body, dict):
             raise RuntimeError("OSV response was not a JSON object")
         return body

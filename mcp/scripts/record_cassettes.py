@@ -141,8 +141,8 @@ _REDACTED = "[REDACTED]"
 # rather than tidiness: the adapter advances with `start_index += resultsPerPage`
 # and stops at `start_index >= totalResults`, so those two fields alone decide
 # the request sequence. Leaving them untouched means the recorded four-page walk
-# replays identically -- pagination stays covered, which matters because no mock
-# test covers it.
+# replays identically. No other test walks the real pages to their end:
+# test_window_cache.py covers only the page limit, with a mock.
 _MAX_ENTRIES_PER_PAGE = 25
 
 # One entry carrying each CVSS block is kept even if it falls outside the first

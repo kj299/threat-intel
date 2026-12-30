@@ -96,8 +96,9 @@ So you can tell the difference between a gap and a deliberate choice:
   every credential header the adapters actually send, and every committed
   cassette is re-scanned on each PR.
 - Audit logging redacts credential-shaped values (`audit.py`).
-- Each HTTP feed adapter (`adapters/`) carries an egress allowlist; feeds cannot be
-  pointed elsewhere by configuration alone. The MISP ZeroMQ transport is
+- Each built-in HTTP feed adapter (`adapters/`) carries an egress allowlist and cannot be
+  pointed elsewhere by configuration. An API you add yourself (`custom/`) may call only
+  the hosts its settings file names, over https and without following redirects. The MISP ZeroMQ transport is
   bring-your-own-endpoint by design, has no allowlist, and is not exposed as a
   server tool.
 - HashiCorp Vault is supported for non-local deployments;

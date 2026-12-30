@@ -131,7 +131,7 @@ class TestFetch:
         self, adapter, httpx_mock: HTTPXMock
     ):
         # A malformed upstream body is an upstream problem, not a caller error:
-        # it must NOT be a ValueError (which the server tool surfaces verbatim as
+        # it must NOT be a ValueError (which the server tool shows to the client as
         # a caller mistake) so the tool degrades instead of crashing.
         httpx_mock.add_response(url=_FEED_URL, json={"no": "vulnerabilities"})
         with pytest.raises(RuntimeError, match="vulnerabilities"):

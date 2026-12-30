@@ -23,7 +23,16 @@ import pytest
 from pytest_httpx import HTTPXMock
 
 import threat_intel_mcp.server as server
-from threat_intel_mcp.adapters import greynoise, intel471, nvd, otx
+from threat_intel_mcp.adapters import (
+    censys,
+    greynoise,
+    intel471,
+    nvd,
+    otx,
+    shodan,
+    urlhaus,
+    vulncheck,
+)
 from threat_intel_mcp.adapters.base import parse_time_range
 
 _SCHEMA = (
@@ -264,3 +273,44 @@ async def test_a_fetch_that_stopped_at_its_page_limit_says_so(name, read, httpx_
     for _ in range(2):
         [note] = (await adapter.fetch(time_range="30d")).partial_failure
         assert read in note and "page" in note
+
+
+def _hit(n: int) -> dict:
+    return {"ip_str": f"198.51.100.{n % 250 + 1}", "ip": f"198.51.100.{n % 250 + 1}"}
+
+
+# These five stopped at a limit of their own and reported a complete fetch.
+_FULL = {
+    "Shodan": ({"matches": [_hit(0)] * shodan.PAGE_SIZE, "total": 4_000}, "300 of 4,000 records"),
+    "Censys": (
+        {"result": {"hits": [_hit(0)] * censys.PER_PAGE, "links": {"next": "more"}, "total": 5_000}},
+        "300 of 5,000 records",
+    ),
+    "VulnCheck KEV": (
+        {
+            "_meta": {"total_pages": vulncheck.MAX_PAGES + 1, "total_documents": 10_500},
+            "data": [{"cve": ["CVE-2024-0001"]}],
+        },
+        "10 of 10,500 records",
+    ),
+    "AbuseIPDB": (
+        {"data": [{"ipAddress": "198.51.100.1", "abuseConfidenceScore": 100}] * 10_000},
+        "10,000 records, the most",
+    ),
+    "URLhaus": (
+        {"query_status": "ok", "urls": [{"url": "http://evil.test/a"}] * urlhaus.DEFAULT_LIMIT},
+        "1,000 records, the most",
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", _FULL)
+async def test_a_feed_that_came_back_full_says_so(name, httpx_mock: HTTPXMock):
+    body, read = _FULL[name]
+    httpx_mock.add_response(json=body, is_reusable=True)
+    adapter = _fresh(name)
+
+    for _ in range(2):  # and again from the cache
+        [note] = (await adapter.fetch()).partial_failure
+        assert name.split()[0] in note and read in note

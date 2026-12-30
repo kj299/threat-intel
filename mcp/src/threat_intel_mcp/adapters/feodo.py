@@ -57,7 +57,7 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialNotFoundError
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -226,7 +226,7 @@ class FeodoTrackerAdapter:
                 logger.info("Feodo request: url=%s", redact_url(_FEED_URL))
                 resp = await client.get(_FEED_URL)
                 resp.raise_for_status()
-                body = resp.json()
+                body = read_json(resp, "Feodo Tracker")
 
             iocs = _parse_body(body)
             self._cache[_CACHE_KEY] = (iocs, time.monotonic() + CACHE_TTL_SECONDS)

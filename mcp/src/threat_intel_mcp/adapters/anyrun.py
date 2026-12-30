@@ -36,7 +36,7 @@ from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..stix_patterns import extract_network_iocs
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ class AnyRunAdapter:
         resp = await client.get(url, params=params)
         resp.raise_for_status()
 
-        body = resp.json()
+        body = read_json(resp, "ANY.RUN")
         objects = body.get("objects") or []
         iocs: list[dict[str, Any]] = []
         # A STIX object always carries a 'type'; one that does not is not STIX.

@@ -65,7 +65,7 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from .base import guard_parsed
+from .base import guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +203,7 @@ class EPSSAdapter:
 
         Raises:
             ValueError: Empty input, an over-long list, or a malformed ``date``.
-                Caller errors, surfaced verbatim per ``adapters/base.py``.
+                Caller errors, shown to the client per ``adapters/base.py``.
         """
         cleaned = [c.strip() for c in cves if isinstance(c, str) and c.strip()]
         if not cleaned:
@@ -282,7 +282,7 @@ class EPSSAdapter:
         logger.info("EPSS request: url=%s cves=%d", redact_url(_API_URL), len(chunk))
         resp = await client.get(_API_URL, params=params)
         resp.raise_for_status()
-        body = resp.json()
+        body = read_json(resp, "EPSS")
 
         if not isinstance(body, dict):
             raise RuntimeError("EPSS response was not a JSON object")

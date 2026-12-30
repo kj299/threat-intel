@@ -40,7 +40,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, parse_time_range
+from .base import FetchResult, capped_note, guard_parsed, parse_time_range, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +303,7 @@ class GreyNoiseAdapter:
             )
             resp = await client.get(_GNQL_URL, params=params)
             resp.raise_for_status()
-            body = resp.json()
+            body = read_json(resp, "GreyNoise")
 
             envelope_found = envelope_found or "data" in body
             data = body.get("data") or []

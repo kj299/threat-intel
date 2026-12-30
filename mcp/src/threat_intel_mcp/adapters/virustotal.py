@@ -76,7 +76,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import guard_parsed
+from .base import guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +244,7 @@ class VirusTotalAdapter:
         Raises:
             ValueError: An unknown ``indicator_type``, an empty list, or more
                 indicators than the per-call cap. All caller errors, surfaced
-                verbatim per the taxonomy in ``adapters/base.py``.
+                per the taxonomy in ``adapters/base.py``.
         """
         if indicator_type not in INDICATOR_TYPES:
             raise ValueError(
@@ -351,4 +351,4 @@ class VirusTotalAdapter:
                 await asyncio.sleep(self._rate_limit_delay)
             resp = await client.get(f"{_API_BASE}/{segment}/{indicator}")
             resp.raise_for_status()
-            return _normalize_lookup(indicator, indicator_type, resp.json())
+            return _normalize_lookup(indicator, indicator_type, read_json(resp, "VirusTotal"))

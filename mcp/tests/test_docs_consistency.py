@@ -891,3 +891,39 @@ def test_server_states_no_tier_as_a_literal():
                 if kw.arg == "tier" and isinstance(kw.value, ast.Constant):
                     literal.append(f"line {node.lineno}: _degraded_tool_result(..., tier={kw.value.value!r})")
     assert not literal, "server.py states a tier as a literal instead of <adapter>.tier:\n  " + "\n  ".join(literal)
+
+
+def test_the_skill_names_the_current_attack_tactics():
+    """ATT&CK replaced Defense Evasion with Stealth and Defense Impairment, and the
+    schema went on refusing both, so a report using today's names failed validation.
+    The old name is still accepted, for reports written before."""
+    skill = _REPO_ROOT / "skills/cyber-threat-intel"
+    schema = json.loads((skill / "schemas/output.schema.json").read_text(encoding="utf-8"))
+    enums: list[list[str]] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if "Initial Access" in (node.get("enum") or []):
+                enums.append(node["enum"])
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    walk(schema)
+    assert len(enums) == 2 and enums[0] == enums[1]
+    assert {"Stealth", "Defense Impairment", "Defense Evasion"} <= set(enums[0])
+    for path in (
+        skill / "references/original-prompt.md",
+        skill / "references/extraction-framework.md",
+        _REPO_ROOT / "standalone/cyber-threat-intel-prompt.md",
+        _REPO_ROOT / "standalone/cyber-threat-intel-skill.md",
+    ):
+        [line] = [
+            row
+            for row in path.read_text(encoding="utf-8").splitlines()
+            if "Resource Development, Initial Access" in row
+        ]
+        missing = [x for x in enums[0] if x not in line and x != "Command and Control"]
+        assert missing == ["Defense Evasion"], (path.name, missing)

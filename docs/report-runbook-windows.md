@@ -294,8 +294,8 @@ skimming:
   without a real `source`.
 - **The methodology notice matches reality** — it should state that live
   `threat-intel-mcp` feeds were connected, and which ones.
-- **Sources the tools reported as degraded are still `unverified`** in the
-  ledger. They are never upgraded.
+- **Sources the tools reported as `partial` or `unverified` keep that status** in
+  the ledger. They are never upgraded.
 
 ---
 

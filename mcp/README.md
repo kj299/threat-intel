@@ -89,7 +89,7 @@ Claude receives ioc_network[] / vuln records[] + coverage_ledger, cites sources 
 | Your own APIs from a settings file (`custom/`): `custom_fetch_feed`, `custom_enrich_indicators` | ✅ |
 | Secrets-rotation playbook | ✅ Phase 4 (docs) |
 | MISP ZeroMQ subscriber (`transports/misp_zmq.py`) — first concrete `ProtocolAdapter` | ✅ #162 |
-| Empty-parse guard on every adapter (`guard_parsed`; ThreatFox and OSV apply the rule inline) | ✅ #106 |
+| Empty-parse guard on every adapter (`guard_parsed`; ThreatFox, OSV and your own feeds apply the rule inline) | ✅ #106 |
 | Recorded feed cassettes replayed offline — ThreatFox, CISA KEV, NVD, OpenPhish, EPSS, OSV, VulnCheck KEV, VirusTotal, URLhaus, Feodo Tracker, Q-Feeds, AbuseIPDB, AlienVault OTX, Shodan, GreyNoise (Recorded for 15 of 19 adapters historically; ThreatFox includes both historical CSV and authenticated JSON API evidence) | ✅ #105, #199, #208, #211, #249 |
 | Cassettes for ANY.RUN, Intel 471, Censys | blocked on feed credentials (#169) |
 | Cassette for Pulsedive | blocked on its 429 (account plan or quota) |
@@ -256,7 +256,7 @@ Every feed tool takes `time_range`: a number and `m` (minutes), `h`, `d`, `w` or
 | An API you added | Applies it when its settings have a `time` block, up to `max_days` |
 | Every other feed | Returns its current list, whatever is asked |
 
-When a feed's own limit or a page limit gives less than was asked for, `partial_failure` says so.
+When a feed's own limit, or a page or row limit, gives less than there is, `partial_failure` says so and the source is `partial`. That is the usual state of GreyNoise and AbuseIPDB, and always Pulsedive's.
 
 ## Vault Credentials (Phase 2)
 
@@ -354,7 +354,7 @@ An adapter signals four different failures with different exception classes, and
 
 | Situation | Raise | Tool behaviour | Fan-out behaviour |
 |---|---|---|---|
-| Bad **caller** input (unknown `feed_types`, malformed `time_range`) | `ValueError` | re-raised **verbatim** (surfaces the caller's mistake) | non-retryable config error |
+| Bad **caller** input (unknown `feed_types`, malformed `time_range`) | `ValueError` | raised again as `CallerError`, whose message the client is shown | non-retryable config error |
 | Missing / unreadable **credential** | `CredentialError` / `KeyError` | degrade → `unverified` | non-retryable, breaker untouched |
 | Upstream refuses the **account** (quota spent, plan excludes the endpoint) | `AccountLimitError` (a `RuntimeError` subclass in `base.py`) | degrade → `unverified` | non-retryable; the weekly live check xfails it |
 | **Upstream / transient** (HTTP error, **malformed 200 body**, parse failure) | `httpx` error, `RuntimeError`, … (anything else) | degrade → `unverified` | retryable; backoff + breaker engage |
@@ -436,7 +436,7 @@ Two of them are there because a live call disproved a belief, which is the best 
 2. **Copy the real auth scheme from the vendor docs.** Header (`x-apikey`, `Key`, `X-OTX-API-KEY`), HTTP Basic (`auth=(user, key)`, as Q-Feeds uses), or a `key` **query parameter** (Shodan). If the key rides in the URL, it will otherwise land in httpx's INFO logs — `audit.py` already installs a redaction filter for that case; keep your own logging to endpoint/query-name/exception-*type* only.
 3. **Add the host to the egress allowlist**: `event_hooks=egress_event_hooks("api.vendor.com")`. A compromised or buggy adapter then physically cannot exfiltrate to another host.
 4. **Fail fast on a missing credential** by fetching the key before opening the client, so an unconfigured feed raises `CredentialError`/`KeyError` cleanly (the tool layer turns that into an `unverified` Coverage-Ledger entry, not a crash). See the Error taxonomy table above.
-5. **Return partial failures, raise total ones — with the right exception class.** If some feed types succeed, return them with `partial_failure` populated. If *every* requested feed type fails, `raise` — that lets the fan-out's circuit breaker and backoff retry engage (a swallowed failure disables both). When you `raise` for an upstream problem (including a **malformed response body**), raise `RuntimeError` or let the `httpx`/parse exception propagate — **never `ValueError`**, which the tool reserves for caller errors and re-raises verbatim (it would crash the single-feed tool instead of degrading).
+5. **Return partial failures, raise total ones — with the right exception class.** If some feed types succeed, return them with `partial_failure` populated. If *every* requested feed type fails, `raise` — that lets the fan-out's circuit breaker and backoff retry engage (a swallowed failure disables both). When you `raise` for an upstream problem (including a **malformed response body**), raise `RuntimeError` or let the `httpx`/parse exception propagate — **never `ValueError`**, which the tool reserves for caller errors and shows to the client as their own mistake instead of degrading. Read a body with `read_json(resp, name)`, never `resp.json()`: that raises a `ValueError` of its own on a page that is not JSON.
 6. **Set honest confidence and `action`.** Map the vendor's own score/verdict to `High`/`Medium`/`Low`; use `action: block` only for high-confidence blocklists, `action: alert` for heuristic/crawler detections (as `shodan.py` does). Never invent a confidence the source doesn't support (R3).
 7. **Normalize to `ioc_network`** with at least `type`, `value`, `confidence`, `source`. Parse IPs with `ipaddress` (rejects malformed octets), and normalise any naive timestamps to RFC 3339 so runtime date-time validation passes (see `shodan.py::_normalize_timestamp`). Return `None` to skip a record rather than emitting a half-populated one.
 8. **Register it.** Add a `{name}_fetch_iocs` tool in `server.py` (copy an existing one — they're identical except for names/tiers), append a `FeedSource(..., CircuitBreaker("Name"), _CONFIG_ERRORS)` to `_FEED_SOURCES` so `fetch_all_iocs` picks it up, and add a `list_available_feeds` entry, and add the feed to `feed_status.json` under the same name (`feed_status.annotate_discovery` looks every listed feed up there and raises `KeyError` otherwise). An adapter is a source too: it needs a source-matrix entry at its tier in the same PR.
@@ -506,8 +506,8 @@ paths and a worked GraphQL example.
 Rotate a feed's credential without downtime:
 
 1. **Issue** the new key in the provider's console (most allow two live keys during overlap).
-2. **Store** it: env mode — update the env var and restart the server; Vault mode — `vault kv put secret/<adapter>/api_key api_key=<new-key>` (KV v2 keeps the prior version, so rollback is `vault kv rollback -mount=secret <adapter>/api_key`). Multi-field protocol creds rotate the same way, key by key.
-3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`; GreyNoise: `partial` whenever more hosts match than its page limit reads, which is the usual case), not `unverified`.
+2. **Store** it: env mode — update the env var and restart the server; Vault mode — `vault kv put secret/<adapter>/api_key api_key=<new-key>` (KV v2 keeps the prior version, so rollback is `vault kv rollback -mount=secret -version=<n> <adapter>/api_key`). Multi-field protocol creds rotate the same way, key by key.
+3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`; GreyNoise and AbuseIPDB: `partial` whenever there is more than their limit reads, which is the usual case), not `unverified`.
 4. **Revoke** the old key once traffic is confirmed on the new one.
 
 The server fetches credentials lazily per client, so Vault rotations are picked up on the next fetch without a restart; env-var rotations require a restart.

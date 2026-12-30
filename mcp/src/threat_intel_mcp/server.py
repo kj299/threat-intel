@@ -229,8 +229,8 @@ class CallerError(ToolError, ValueError):
     """The caller's own mistake, in words the caller gets to read.
 
     The MCP library passes on the message of a ``ToolError`` alone. For anything
-    else a client is told only that the tool failed, which leaves the operator of
-    a feed they set up themselves with nothing to correct.
+    else a client is told only that the tool failed, with nothing to correct. Every
+    tool turns an adapter's ``ValueError`` into this one.
     """
 
 
@@ -301,8 +301,8 @@ async def qfeeds_fetch_iocs(
             feed_types or list(QFEEDS_FEED_TYPES.keys()),
             "Q-Feeds credential not configured. Set QFEEDS_API_KEY.",
         )
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("Q-Feeds upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -365,13 +365,8 @@ async def abuseipdb_fetch_blocklist(
     """
     try:
         result = await _abuseipdb.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        # Caller error: surface verbatim, never degrade (adapters/base.py
-        # taxonomy). The adapter ignores time_range/feed_types today so this
-        # cannot fire yet; it is here so the tool matches the other single-feed tools and a
-        # future validation in the adapter does not get swallowed into a
-        # misleading `unverified`.
-        raise
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except (CredentialError, KeyError) as exc:
         logger.warning("AbuseIPDB credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -450,8 +445,8 @@ async def virustotal_enrich_iocs(
     """
     try:
         return await _virustotal.enrich(indicators, indicator_type=indicator_type)
-    except ValueError:
-        raise  # caller error -- bad indicator_type, empty list, over the cap
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except (CredentialError, KeyError) as exc:
         logger.warning("VirusTotal credential error: %s", type(exc).__name__)
         return {
@@ -510,8 +505,8 @@ async def epss_enrich_cves(
     """
     try:
         result = await _epss.enrich(cves, date=date)
-    except ValueError:
-        raise  # caller error — surfaced verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("EPSS upstream lookup failed: %s", type(exc).__name__)
         return {
@@ -553,8 +548,8 @@ async def osv_enrich_cves(cves: list[str]) -> dict[str, Any]:
     """
     try:
         result = await _osv.enrich(cves)
-    except ValueError:
-        raise  # caller error — surfaced verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("OSV upstream lookup failed: %s", type(exc).__name__)
         return {
@@ -610,8 +605,8 @@ async def otx_fetch_iocs(
             ["subscribed"],
             "OTX credentials not configured. Set OTX_API_KEY environment variable.",
         )
-    except ValueError:
-        raise  # invalid time_range — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("OTX upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -687,8 +682,8 @@ async def shodan_fetch_iocs(
             feed_types or list(SHODAN_FEED_TYPES.keys()),
             "Shodan credential not configured. Set SHODAN_API_KEY.",
         )
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("Shodan upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -765,8 +760,8 @@ async def greynoise_fetch_iocs(
             feed_types or list(GREYNOISE_FEED_TYPES.keys()),
             "GreyNoise credential not configured. Set GREYNOISE_API_KEY.",
         )
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("GreyNoise upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -823,8 +818,8 @@ async def anyrun_fetch_iocs(
             "ANY.RUN", _anyrun.tier, feed_types or list(ANYRUN_FEED_TYPES.keys()),
             "ANY.RUN credential not configured. Set ANYRUN_API_KEY.",
         )
-    except ValueError:
-        raise
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("ANY.RUN upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -880,8 +875,8 @@ async def intel471_fetch_iocs(
             "Intel 471", _intel471.tier, feed_types or list(INTEL471_FEED_TYPES.keys()),
             "Intel 471 credentials not configured. Set INTEL471_EMAIL and INTEL471_API_KEY.",
         )
-    except ValueError:
-        raise
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("Intel 471 upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -930,8 +925,8 @@ async def censys_fetch_iocs(
             "Censys", _censys.tier, feed_types or list(CENSYS_FEED_TYPES.keys()),
             "Censys credentials not configured. Set CENSYS_API_ID and CENSYS_API_SECRET.",
         )
-    except ValueError:
-        raise
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("Censys upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -980,8 +975,8 @@ async def threatfox_fetch_iocs(
     """
     try:
         result = await _threatfox.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except ThreatFoxAPIStatusError as exc:
         return _degraded_tool_result(
             "ThreatFox", _threatfox.tier,
@@ -1056,8 +1051,8 @@ async def openphish_fetch_iocs(
     """
     try:
         result = await _openphish.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("OpenPhish upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -1112,8 +1107,8 @@ async def urlhaus_fetch_iocs(
     """
     try:
         result = await _urlhaus.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("URLhaus upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -1169,8 +1164,8 @@ async def feodo_fetch_iocs(
     """
     try:
         result = await _feodo.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("Feodo Tracker upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -1232,8 +1227,8 @@ async def pulsedive_fetch_iocs(
     """
     try:
         result = await _pulsedive.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("Pulsedive upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
@@ -1297,8 +1292,8 @@ async def fetch_all_iocs(time_range: str = "7d") -> dict[str, Any]:
         1. Call this tool once; receive the merged iocs and coverage_ledger.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations from sources_consulted so the
-           Coverage Ledger marks each consulted source correctly; degraded
-           sources map to "unverified".
+           Coverage Ledger marks each consulted source correctly; a degraded
+           source keeps the status given, "partial" or "unverified".
     """
     result = await fan_out([*_FEED_SOURCES, *_custom.ioc_sources], time_range=time_range)
 
@@ -1347,8 +1342,8 @@ async def cisa_kev_fetch_cves(
     """
     try:
         result = await _cisa_kev.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("CISA KEV upstream fetch failed: %s", type(exc).__name__)
         return _degraded_vuln_result(
@@ -1416,8 +1411,8 @@ async def vulncheck_fetch_cves(
     """
     try:
         result = await _vulncheck.fetch(time_range=time_range, feed_types=feed_types)
-    except ValueError:
-        raise  # invalid feed_types — a caller error worth surfacing verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except (CredentialError, KeyError) as exc:
         logger.warning("VulnCheck credential error: %s", type(exc).__name__)
         return _degraded_vuln_result(
@@ -1499,8 +1494,8 @@ async def nvd_fetch_cves(
             feed_types or list(NVD_FEED_TYPES.keys()),
             "NVD credential provider unavailable",
         )
-    except ValueError:
-        raise  # invalid feed_types — a caller error, surface verbatim
+    except ValueError as exc:
+        raise CallerError(str(exc)) from exc
     except Exception as exc:
         logger.warning("NVD upstream fetch failed: %s", type(exc).__name__)
         return _degraded_vuln_result(
@@ -1562,8 +1557,8 @@ async def fetch_all_cves(time_range: str = "7d") -> dict[str, Any]:
         1. Call this tool once; receive the merged vulns and coverage_ledger.
         2. Pass vulns as context to the skill invocation.
         3. Set skill_input.feed_integrations from sources_consulted so the
-           Coverage Ledger marks each consulted source correctly; degraded
-           sources map to "unverified".
+           Coverage Ledger marks each consulted source correctly; a degraded
+           source keeps the status given, "partial" or "unverified".
     """
     result = await fan_out_vulns([*_VULN_SOURCES, *_custom.vuln_sources], time_range=time_range)
 
@@ -1936,14 +1931,15 @@ async def list_available_feeds() -> dict[str, Any]:
         "aggregate_tool": "fetch_all_iocs",
         "aggregate_description": (
             "Queries every IOC feed concurrently, with per-source "
-            "circuit breakers and merged deduplication; degraded feeds surface as "
-            "'unverified' in the returned coverage_ledger."
+            "circuit breakers and merged deduplication; a feed cut short is 'partial' "
+            "and one that gave nothing is 'unverified' in the returned coverage_ledger."
         ),
         "cve_aggregate_tool": "fetch_all_cves",
         "cve_aggregate_description": (
             "Queries every CVE feed (CISA KEV, NVD, VulnCheck KEV) concurrently and "
-            "merges into one set de-duplicated by CVE ID; degraded feeds surface "
-            "as 'unverified' in the returned coverage_ledger. Emits vulnerability "
+            "merges into one set de-duplicated by CVE ID; a feed cut short is "
+            "'partial' and one that gave nothing is 'unverified' in the returned "
+            "coverage_ledger. Emits vulnerability "
             "records (CVE-keyed), not ioc_network indicators."
         ),
         "phase": (

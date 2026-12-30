@@ -26,7 +26,7 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, full_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,9 @@ _BLACKLIST_URL = f"{_API_BASE}/blacklist"
 
 CACHE_TTL_SECONDS = 3600
 _CACHE_KEY = "abuseipdb_blacklist"
+
+# The most entries one request asks for. The recorded answer holds exactly this many.
+BLACKLIST_LIMIT = 10_000
 
 
 def _map_confidence(score: int) -> str:
@@ -80,7 +83,7 @@ class AbuseIPDBAdapter:
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
         # Simple in-process cache; one server instance per process.
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
         api_key = self._credentials.get("abuseipdb", "api_key")
@@ -112,7 +115,7 @@ class AbuseIPDBAdapter:
         now = time.monotonic()
         cached = self._cache.get(_CACHE_KEY)
         if cached is not None:
-            cached_iocs, expiry = cached
+            cached_iocs, notes, expiry = cached
             if now < expiry:
                 logger.debug(
                     "Cache hit: %s records=%d", _CACHE_KEY, len(cached_iocs)
@@ -123,7 +126,8 @@ class AbuseIPDBAdapter:
                     {"time_range": time_range, "feed_types": feed_types},
                     record_count=len(cached_iocs),
                     latency_ms=latency_ms,
-                    status="ok",
+                    status="partial" if notes else "ok",
+                    error="; ".join(notes) or None,
                 )
                 return FetchResult(
                     iocs=cached_iocs,
@@ -133,6 +137,7 @@ class AbuseIPDBAdapter:
                     record_count=len(cached_iocs),
                     latency_ms=round(latency_ms, 1),
                     feed_types_fetched=["blacklist"],
+                    partial_failure=notes,
                 )
 
         iocs: list[dict[str, Any]] = []
@@ -140,10 +145,10 @@ class AbuseIPDBAdapter:
             logger.info("AbuseIPDB request: url=%s", redact_url(_BLACKLIST_URL))
             resp = await client.get(
                 _BLACKLIST_URL,
-                params={"confidenceMinimum": 90, "limit": 10000},
+                params={"confidenceMinimum": 90, "limit": BLACKLIST_LIMIT},
             )
             resp.raise_for_status()
-            data = resp.json()
+            data = read_json(resp, "AbuseIPDB")
 
         entries = data.get("data") or []
         understood = 0
@@ -163,7 +168,12 @@ class AbuseIPDBAdapter:
             items_understood=understood,
         )
 
-        self._cache[_CACHE_KEY] = (iocs, time.monotonic() + CACHE_TTL_SECONDS)
+        notes = (
+            [full_note("AbuseIPDB", BLACKLIST_LIMIT)]
+            if len(entries) >= BLACKLIST_LIMIT
+            else []
+        )
+        self._cache[_CACHE_KEY] = (iocs, notes, time.monotonic() + CACHE_TTL_SECONDS)
         logger.info("AbuseIPDB cached: %s records=%d", _CACHE_KEY, len(iocs))
 
         latency_ms = (time.monotonic() - t_start) * 1000
@@ -172,7 +182,8 @@ class AbuseIPDBAdapter:
             {"time_range": time_range, "feed_types": feed_types},
             record_count=len(iocs),
             latency_ms=latency_ms,
-            status="ok",
+            status="partial" if notes else "ok",
+            error="; ".join(notes) or None,
         )
 
         return FetchResult(
@@ -183,4 +194,5 @@ class AbuseIPDBAdapter:
             record_count=len(iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=["blacklist"],
+            partial_failure=notes,
         )

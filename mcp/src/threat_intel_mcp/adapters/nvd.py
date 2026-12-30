@@ -42,7 +42,7 @@ from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialNotFoundError, CredentialProvider
 from ..vulns import VulnFetchResult
-from .base import capped_note, guard_parsed, parse_time_range
+from .base import capped_note, guard_parsed, parse_time_range, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -355,7 +355,7 @@ class NVDAdapter:
                 )
                 resp = await client.get(_API_URL, params=params)
                 resp.raise_for_status()
-                body = resp.json()
+                body = read_json(resp, "NVD")
 
                 entries = body.get("vulnerabilities")
                 if not isinstance(entries, list):

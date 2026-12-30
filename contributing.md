@@ -100,7 +100,7 @@ The version string lives in six places. CI fails if they disagree. Bump all six 
 5. `.claude-plugin/plugin.json` -> `version`
 6. `docs/index.md` -> the `**Version:**` stamp
 
-Also update by hand (CI checks neither): the `# Version:` comment on line 3 of `spec.yaml`, and a new `metadata.version_history` entry.
+Also update by hand: the `# Version:` comment on line 3 of `spec.yaml`, which nothing checks, and a new `metadata.version_history` entry, which a test asks for.
 
 
 **If you added or removed a persona:**

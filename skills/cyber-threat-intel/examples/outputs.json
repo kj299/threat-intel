@@ -126,10 +126,9 @@
             "data_sources": ["Application Log: Application Log Content", "Network Traffic: Network Traffic Content"]
           },
           {
-            "tactic": "Defense Evasion",
-            "technique_id": "T1562",
-            "technique_name": "Impair Defenses",
-            "sub_technique_id": "T1562.001",
+            "tactic": "Defense Impairment",
+            "technique_id": "T1685",
+            "technique_name": "Disable or Modify Tools",
             "procedure_details": "BYOVD technique using vulnerable driver to disable EDR",
             "detection_method": "Monitor for vulnerable driver loading, unsigned driver installation",
             "data_sources": ["Driver: Driver Load", "Process: Process Creation"]
@@ -170,7 +169,7 @@
             "motivation": "Financial",
             "target_sectors": ["Financial Services", "Healthcare", "Manufacturing"],
             "target_regions": ["Global"],
-            "associated_ttps": ["T1190", "T1486", "T1562.001"],
+            "associated_ttps": ["T1190", "T1486", "T1685"],
             "associated_malware": ["LockBit 3.0"],
             "confidence": "High"
           }
@@ -279,8 +278,8 @@
             "confidence": "High"
           },
           {
-            "mitre_id": "T1562.001",
-            "name": "Impair Defenses: Disable or Modify Tools",
+            "mitre_id": "T1685",
+            "name": "Disable or Modify Tools",
             "fields": {
               "detection_method": "file path",
               "detection_value": "RTCore64.sys",

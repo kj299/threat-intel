@@ -12,6 +12,7 @@ import inspect
 import re
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError
 from pytest_httpx import HTTPXMock
 
 import threat_intel_mcp.server as server
@@ -234,7 +235,7 @@ async def test_single_feed_tool_degrades_on_malformed_body(
     unexpected body shape must DEGRADE, never raise, out of any single-feed tool.
 
     An adapter that raises ``ValueError`` for a malformed upstream body would be
-    re-raised verbatim by its tool (``ValueError`` is reserved for caller errors)
+    blamed on the caller by its tool (``ValueError`` is reserved for caller errors)
     and crash the call instead of degrading — see adapters/base.py's error
     taxonomy. A catch-all mock returns ``{}`` (valid JSON, wrong shape) for every
     request; reuse is enabled so paginating adapters get it on each page."""
@@ -342,7 +343,7 @@ async def test_tool_raises_on_invalid_feed_types(tool_name, httpx_mock: HTTPXMoc
 
     The malformed-body sweep above asserts tools never raise on bad data from
     upstream. This asserts the inverse for bad input from the caller: an unknown
-    feed_type is a ValueError the tool re-raises verbatim, so the mistake
+    feed_type is a ValueError the tool raises again as CallerError, so the mistake
     surfaces instead of being silently degraded into an 'unverified' ledger
     entry that looks like an outage. See adapters/base.py's error taxonomy.
     """
@@ -386,7 +387,7 @@ async def test_cisa_kev_tool_degrades_on_malformed_body(httpx_mock: HTTPXMock):
     """A 200 response with an unexpected shape (e.g. CISA serves an error page or
     changes the schema) must degrade gracefully, not raise — the same
     never-crash contract every single-feed tool honors. Guards against the
-    adapter's parse error being a ValueError (which the tool surfaces verbatim)."""
+    adapter's parse error being a ValueError (which the tool blames on the caller)."""
     httpx_mock.add_response(
         url=_CVE_FEED_URLS["cisa_kev_fetch_cves"], json={"unexpected": "shape"}
     )
@@ -441,7 +442,8 @@ async def test_fetch_all_iocs_fans_out_coherently(httpx_mock: HTTPXMock, monkeyp
     for var in _CRED_VARS:
         monkeypatch.delenv(var, raising=False)
     for url in _PUBLIC_FEED_URLS.values():
-        httpx_mock.add_response(url=url, text="# empty feed\n")
+        # Reusable: the text is not JSON, so Feodo Tracker is retried.
+        httpx_mock.add_response(url=url, text="# empty feed\n", is_reusable=True)
 
     result = await server.fetch_all_iocs()
 
@@ -450,6 +452,37 @@ async def test_fetch_all_iocs_fans_out_coherently(httpx_mock: HTTPXMock, monkeyp
     degraded = {d["source"] for d in result["sources_degraded"]}
     assert degraded == _EXPECTED_SOURCES - {"OpenPhish"}
     assert {e["source"] for e in result["coverage_ledger"]} == _EXPECTED_SOURCES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "arguments", "says"),
+    [
+        *((name, {"time_range": "soon"}, "time_range") for name in (
+            "otx_fetch_iocs", "greynoise_fetch_iocs", "intel471_fetch_iocs",
+            "threatfox_fetch_iocs", "nvd_fetch_cves",
+        )),
+        ("qfeeds_fetch_iocs", {"feed_types": ["nope"]}, "nope"),
+        ("cisa_kev_fetch_cves", {"feed_types": ["nope"]}, "nope"),
+        ("epss_enrich_cves", {"cves": []}, "No CVEs"),
+        ("virustotal_enrich_iocs", {"indicators": ["x"], "indicator_type": "pigeon"}, "pigeon"),
+    ],
+)
+async def test_the_client_is_told_what_it_got_wrong(tool, arguments, says, monkeypatch):
+    """REGRESSION: the tools raised a bare ``ValueError`` here, whose text the MCP
+    library keeps back, so a client read only "Error executing tool"."""
+    for var in _ALL_CRED_VARS:
+        monkeypatch.setenv(var, "dummy-value-for-test")
+    with pytest.raises(ToolError, match=says):
+        await getattr(server, tool)(**arguments)
+
+
+def test_every_tool_passes_a_caller_error_on():
+    """No tool may raise the ``ValueError`` itself again."""
+    source = inspect.getsource(server)
+    handlers = re.findall(r"except ValueError.*:\n(?: +#.*\n)*( +raise.*)\n", source)
+    assert len(handlers) >= 19
+    assert {h.strip() for h in handlers} == {"raise CallerError(str(exc)) from exc"}
 
 
 @pytest.mark.asyncio

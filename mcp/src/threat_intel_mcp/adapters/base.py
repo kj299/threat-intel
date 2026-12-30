@@ -10,7 +10,7 @@ whether a single-feed tool **crashes** or **degrades**, and whether the fan-out
 
 1. ``ValueError`` — **caller error** (unknown ``feed_types``, malformed
    ``time_range``). The value the *caller* passed is invalid. The server tool
-   re-raises it verbatim so the mistake surfaces; the fan-out treats it as a
+   raises it again as a ``CallerError``, whose message the client is shown; the fan-out treats it as a
    non-retryable config error. Raise it ONLY for bad caller input.
 
 2. ``CredentialError`` / ``KeyError`` (incl. ``CredentialNotFoundError``) —
@@ -29,9 +29,10 @@ whether a single-feed tool **crashes** or **degrades**, and whether the fan-out
    change an account fact and only spends budget.
 
 The trap: a **malformed upstream body** (a 200 with an unexpected shape) is case
-3, NOT case 1 — do **not** raise ``ValueError`` for it (the tool would re-raise
-and crash instead of degrading). Raise ``RuntimeError`` (or let the underlying
-``httpx``/parse exception propagate). See ``adapters/cisa_kev.py::_parse_catalog``
+3, NOT case 1 — do **not** raise ``ValueError`` for it (the tool would blame the
+caller instead of degrading). Raise ``RuntimeError``, and read a body with
+``read_json``: ``response.json()`` raises a ``ValueError`` of its own on a page
+that is not JSON. See ``adapters/cisa_kev.py::_parse_catalog``
 for the reference pattern, and ``tests/test_server_smoke.py`` for the guard that
 every single-feed tool degrades — never raises — on a malformed body.
 
@@ -45,10 +46,11 @@ Empty results (the silent half of the same trap)
 Raising correctly is only half the contract. An adapter must also refuse to
 report a confident ``0 records`` from a body it could not read, because an
 empty result set is indistinguishable from a quiet week. Every feed adapter the
-server registers enforces this; all but ThreatFox and OSV do it through ``guard_parsed`` below (see its
-docstring for the rule). Those two apply the rule inline with a more specific
-message: ThreatFox raises ``RuntimeError``, OSV ``UpstreamFormatError`` (a
-``RuntimeError`` subclass), so both degrade and retry the same way.
+server registers enforces this; all but ThreatFox, OSV and the operator's own feeds (``custom/``) do it
+through ``guard_parsed`` below (see its docstring for the rule). Those apply the
+rule inline with a more specific message: ThreatFox raises ``RuntimeError``, the
+others ``UpstreamFormatError`` (a ``RuntimeError`` subclass), so all degrade and
+retry the same way.
 """
 
 from __future__ import annotations
@@ -71,7 +73,7 @@ class FetchResult:
     latency_ms: float
     feed_types_fetched: list[str]
     # Why this fetch is not complete: feed types that failed, and caps that bound
-    # it (Q-Feeds truncation, Pulsedive's one-page limit). Non-empty means the
+    # it (``capped_note``, ``full_note``, Pulsedive's one-page limit). Non-empty means the
     # fan-out reports the source as partial -- a capped sample is partial
     # coverage, and the ledger must say so (R4).
     partial_failure: list[str] = field(default_factory=list)
@@ -82,8 +84,7 @@ class UpstreamFormatError(RuntimeError):
 
     A ``RuntimeError`` subclass on purpose: under the taxonomy above this is
     case 3, so the tool degrades to ``unverified`` and the fan-out retries.
-    Raising ``ValueError`` here would be re-raised verbatim by the tool and
-    crash the call.
+    A ``ValueError`` here would be shown to the caller as their own mistake.
     """
 
 
@@ -96,6 +97,21 @@ class AccountLimitError(RuntimeError):
     already gone or never existed. The weekly live check treats it as an
     account-side condition (xfail) rather than a code or feed failure.
     """
+
+def read_json(response: Any, source: str) -> Any:
+    """The body of an answer as JSON, or ``UpstreamFormatError`` when it is not JSON.
+
+    ``response.json()`` raises ``JSONDecodeError``, which IS a ``ValueError``: a
+    maintenance page served with a 200 was taken for the caller's mistake, so the
+    tool failed instead of reporting the feed ``unverified``. Never call
+    ``.json()`` on a response in an adapter.
+    """
+    try:
+        return response.json()
+    except ValueError as exc:
+        # The body is untrusted and may be anything, so none of it is repeated.
+        raise UpstreamFormatError(f"{source} answered with a body that is not JSON") from exc
+
 
 def guard_parsed(
     source: str,
@@ -186,6 +202,14 @@ def capped_note(source: str, kept: int, pages: int, total: object = None) -> str
     return (
         f"{source}: stopped at its limit of {pages} pages with {kept:,}{of} records "
         "read; the rest of the time range is not covered"
+    )
+
+
+def full_note(source: str, limit: int) -> str:
+    """The ``partial_failure`` line of a one-request feed that came back full."""
+    return (
+        f"{source}: returned {limit:,} records, the most one request may ask for; "
+        "any beyond them are not covered"
     )
 
 

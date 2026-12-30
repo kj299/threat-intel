@@ -326,7 +326,7 @@ Every IOC row should include `source`; network, host and email rows also carry `
 ### C. TTP Mapping (MITRE ATT&CK)
 One row per technique observed. Fields: `tactic | technique_id | technique_name | sub_technique_id | sub_technique_name | procedure_details | detection_method | data_sources | platforms | permissions_required | mitigations | source`
 
-Tactics to cover if present: Reconnaissance, Resource Development, Initial Access, Execution, Persistence, Privilege Escalation, Defense Evasion, Credential Access, Discovery, Lateral Movement, Collection, Command and Control, Exfiltration, Impact.
+Tactics to cover if present: Reconnaissance, Resource Development, Initial Access, Execution, Persistence, Privilege Escalation, Stealth, Defense Impairment, Credential Access, Discovery, Lateral Movement, Collection, Command and Control, Exfiltration, Impact.
 
 ---
 
