@@ -197,7 +197,7 @@ Runner egress matters here: GitHub-hosted runners have open outbound internet,
 so the keyless feeds are reachable from Actions even where a restricted dev
 sandbox blocks them. The `prefetch` job proves this per-run: it runs
 `prefetch_feeds.py --require-records` and **fails loudly** — so `generate` never
-starts — only when *every* source degraded, rather than quietly producing
+starts — only when *no* source answered, rather than quietly producing
 another no-live-data report. A single dead feed does not abort the report; it is
 recorded `unverified` in the ledger with the reason the prefetch saw. (Until
 2026-10-26 `generate` opened by re-fetching ThreatFox and CISA KEV itself and
@@ -271,7 +271,7 @@ described or ran it.
 
    With MCP connected, the skill's Workflow step 2a calls
    `fetch_all_iocs` / `fetch_all_cves` and folds live results in; sources the
-   tools report as degraded stay `unverified` in the ledger — never upgraded.
+   tools report as `partial` or `unverified` keep that status in the ledger.
 3. **Review:** badge consistent with the ledger; every IOC carries a real
    `source`; the methodology notice matches what was actually connected.
 4. **Keep it outside `reports/`** -- e.g. `report-output/`, which is gitignored.

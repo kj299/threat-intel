@@ -52,7 +52,7 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, full_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ class URLhausAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
         auth_key = self._credentials.get("abusech", "auth_key")
@@ -184,17 +184,22 @@ class URLhausAdapter:
 
         now = time.monotonic()
         cached = self._cache.get(_CACHE_KEY)
-        if cached is not None and now < cached[1]:
-            iocs = cached[0]
+        if cached is not None and now < cached[2]:
+            iocs, notes = cached[0], cached[1]
         else:
             async with self._make_client() as client:
                 logger.info("URLhaus request: url=%s", redact_url(_RECENT_URL))
                 resp = await client.get(_RECENT_URL, params={"limit": DEFAULT_LIMIT})
                 resp.raise_for_status()
-                body = resp.json()
+                body = read_json(resp, "URLhaus")
 
             iocs = _parse_body(body)
-            self._cache[_CACHE_KEY] = (iocs, time.monotonic() + CACHE_TTL_SECONDS)
+            notes = (
+                [full_note("URLhaus", DEFAULT_LIMIT)]
+                if len(body.get("urls") or []) >= DEFAULT_LIMIT
+                else []
+            )
+            self._cache[_CACHE_KEY] = (iocs, notes, time.monotonic() + CACHE_TTL_SECONDS)
 
         latency_ms = (time.monotonic() - t_start) * 1000
         log_tool_call(
@@ -202,7 +207,8 @@ class URLhausAdapter:
             {"time_range": time_range, "feed_types": feed_types},
             record_count=len(iocs),
             latency_ms=latency_ms,
-            status="ok",
+            status="partial" if notes else "ok",
+            error="; ".join(notes) or None,
         )
         return FetchResult(
             iocs=iocs,
@@ -212,6 +218,7 @@ class URLhausAdapter:
             record_count=len(iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=FEED_TYPES,
+            partial_failure=notes,
         )
 
 

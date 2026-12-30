@@ -35,7 +35,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, parse_time_range
+from .base import FetchResult, capped_note, guard_parsed, parse_time_range, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ class Intel471Adapter:
                 logger.info("Intel 471 request: endpoint=/indicators/stream")
                 resp = await client.get(_STREAM_URL, params=params)
                 resp.raise_for_status()
-                body = resp.json()
+                body = read_json(resp, "Intel 471")
 
                 envelope_found = envelope_found or "indicators" in body
                 indicators = body.get("indicators") or []

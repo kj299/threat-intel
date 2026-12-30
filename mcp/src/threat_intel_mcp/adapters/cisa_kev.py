@@ -36,7 +36,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vulns import VulnFetchResult
-from .base import guard_parsed
+from .base import guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -193,7 +193,7 @@ class CISAKEVAdapter:
                         reason = type(exc).__name__
                     resp = await client.get(_MIRROR_URL)
                     resp.raise_for_status()
-                    body = resp.json()
+                    body = read_json(resp, "CISA KEV")
                     self._validate_mirror(body)
                     notes = [
                         f"Primary CISA KEV unavailable ({reason}); used official mirror "
@@ -204,7 +204,7 @@ class CISAKEVAdapter:
                         "or no activity. Cached results retain this original fetch time."
                     ]
                 else:
-                    body = resp.json()
+                    body = read_json(resp, "CISA KEV")
             vulns = self._parse_catalog(body)
             self._cache[_CACHE_KEY] = (vulns, now + CACHE_TTL_SECONDS, notes)
 
@@ -252,8 +252,8 @@ class CISAKEVAdapter:
 
         A malformed body is an *upstream* problem, not a caller error, so it is
         raised as ``RuntimeError`` (not ``ValueError``): the server tool reserves
-        ``ValueError`` for caller mistakes (bad ``feed_types``) that it surfaces
-        verbatim, and degrades everything else to an "unverified" ledger entry.
+        ``ValueError`` for caller mistakes (bad ``feed_types``) that it shows to
+        the client, and degrades everything else to an "unverified" ledger entry.
         """
         if not isinstance(body, dict):
             raise RuntimeError("CISA KEV response was not a JSON object")

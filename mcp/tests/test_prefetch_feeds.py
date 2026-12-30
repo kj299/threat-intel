@@ -21,13 +21,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import prefetch_feeds  # noqa: E402
 
 
-def _block(records=3, consulted=("ThreatFox",), degraded=()):
+def _block(records=3, consulted=("ThreatFox",), degraded=(), partial=()):
     return {
         "record_count": records,
         "sources_consulted": list(consulted),
         "sources_degraded": [
-            {"source": s, "error": "CredentialNotFoundError"} for s in degraded
-        ],
+            {"source": s, "status": "unverified", "error": "CredentialNotFoundError"}
+            for s in degraded
+        ]
+        + [{"source": s, "status": "partial", "error": "page limit"} for s in partial],
         "coverage_ledger": [{"tier": 9, "consulted": list(consulted)}],
     }
 
@@ -170,6 +172,18 @@ def test_require_records_fails_when_every_source_degraded(tmp_path, fake_feeds):
 
     rc = prefetch_feeds.main(["--out", str(tmp_path / "f.json"), "--require-records"])
     assert rc == 1
+
+
+def test_require_records_accepts_a_run_whose_feeds_were_only_cut_short(tmp_path, fake_feeds):
+    """REGRESSION: `partial` means the feed answered, with records. Counting only
+    `consulted` failed a run that had data to report on."""
+    fake_feeds(
+        iocs=_block(records=300, consulted=(), partial=("GreyNoise",)),
+        vulns=_block(records=0, consulted=(), degraded=("CISA KEV",)),
+    )
+
+    rc = prefetch_feeds.main(["--out", str(tmp_path / "f.json"), "--require-records"])
+    assert rc == 0
 
 
 def test_the_summary_names_each_degraded_feed(fake_feeds):

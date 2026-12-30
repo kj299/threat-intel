@@ -94,8 +94,8 @@ is load-bearing, not tidiness: the adapter advances with
 `start_index += resultsPerPage` and stops at `start_index >= totalResults`, so
 those two fields alone decide the request sequence. Untouched, the recorded
 four-page walk (0 → 2000 → 4000 → 6000, real `totalResults` of 6354) replays
-exactly — which matters because **no mock test covers NVD pagination**; this
-cassette is the only thing that does.
+exactly. No other test walks NVD's real pages to their end;
+`test_window_cache.py` covers only the page limit, with a mock.
 
 Entry selection keeps the first 25 of each page plus, if not already present,
 one entry carrying each CVSS block (v3.1, v3.0, v4.0, v2) and one carrying none,

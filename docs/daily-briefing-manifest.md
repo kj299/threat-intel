@@ -47,7 +47,8 @@ CVE adapters: CISA KEV, NVD, VulnCheck KEV.
 Enrichment: EPSS (at most 1000 selected CVEs), OSV.dev (100 highest-EPSS CVEs),
 VirusTotal (eight selected IPs/domains, about two minutes, not full corpus coverage).
 The shared pipeline retains its existing adapter limits, retries and rate controls;
-Pulsedive is one page/request and explicitly partial. Concurrent unrelated runs
+Pulsedive is one page/request and always `partial`. A feed that stopped at a page or
+row limit is `partial` too, which is usual for GreyNoise and AbuseIPDB. Concurrent unrelated runs
 can still consume shared provider quotas: coordinate dispatches; no quota reservation
 is implemented. Existing terms/subscription entitlement must be assessed by the
 account owner; technical access is not evidence of bank/commercial entitlement.

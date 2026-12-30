@@ -35,7 +35,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import FetchResult, capped_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class CensysAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, api_id: str, api_secret: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -133,12 +133,15 @@ class CensysAdapter:
         t_start = time.monotonic()
         all_iocs: list[dict[str, Any]] = []
         failed: list[str] = []
+        notes: list[str] = []
         last_exc: Exception | None = None
 
         async with self._make_client(api_id, api_secret) as client:
             for feed_type in requested:
                 try:
-                    all_iocs.extend(await self._fetch_feed(client, feed_type))
+                    iocs, capped = await self._fetch_feed(client, feed_type)
+                    all_iocs.extend(iocs)
+                    notes.extend(capped)
                 except Exception as exc:
                     logger.warning(
                         "Censys feed_type=%s fetch failed: %s",
@@ -167,8 +170,8 @@ class CensysAdapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(all_iocs),
             latency_ms=latency_ms,
-            status="partial" if failed else "ok",
-            error=f"failed feed_types: {failed}" if failed else None,
+            status="partial" if failed or notes else "ok",
+            error="; ".join([f"failed feed_types: {failed}"] * bool(failed) + notes) or None,
         )
 
         return FetchResult(
@@ -179,25 +182,26 @@ class CensysAdapter:
             record_count=len(all_iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=fetched,
-            partial_failure=failed,
+            partial_failure=failed + notes,
         )
 
     async def _fetch_feed(
         self, client: httpx.AsyncClient, feed_type: str
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         """Fetch up to MAX_PAGES of one Censys query, using the in-process cache."""
         now = time.monotonic()
         cached = self._cache.get(feed_type)
         if cached is not None:
-            cached_iocs, expiry = cached
+            cached_iocs, cached_notes, expiry = cached
             if now < expiry:
                 logger.debug(
                     "Cache hit: feed_type=%s records=%d", feed_type, len(cached_iocs)
                 )
-                return cached_iocs
+                return cached_iocs, cached_notes
 
         query = FEED_TYPES[feed_type]
         iocs: list[dict[str, Any]] = []
+        capped: list[str] = []
         cursor: str | None = None
         # Totals across the whole paginated fetch; an empty final page is
         # normal termination, not a format break.
@@ -212,7 +216,7 @@ class CensysAdapter:
             logger.info("Censys request: endpoint=/hosts/search q=%r", query)
             resp = await client.get(_HOSTS_SEARCH_URL, params=params)
             resp.raise_for_status()
-            body = resp.json()
+            body = read_json(resp, "Censys")
             result = body.get("result") or {}
             envelope_found = envelope_found or (
                 "result" in body and "hits" in result
@@ -231,6 +235,8 @@ class CensysAdapter:
             cursor = (result.get("links") or {}).get("next")
             if not cursor or len(hits) < PER_PAGE:
                 break
+        else:
+            capped.append(capped_note("Censys", seen, MAX_PAGES, result.get("total")))
 
         guard_parsed(
             "Censys",
@@ -240,6 +246,6 @@ class CensysAdapter:
             items_understood=understood,
         )
 
-        self._cache[feed_type] = (iocs, now + CACHE_TTL_SECONDS)
+        self._cache[feed_type] = (iocs, capped, now + CACHE_TTL_SECONDS)
         logger.info("Censys cached: feed_type=%s records=%d", feed_type, len(iocs))
-        return iocs
+        return iocs, capped

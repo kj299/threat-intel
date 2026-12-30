@@ -61,7 +61,7 @@ from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
 from ..vulns import VulnFetchResult
-from .base import guard_parsed
+from .base import capped_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +231,7 @@ class VulnCheckAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, token: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -270,14 +270,14 @@ class VulnCheckAdapter:
 
         now = time.monotonic()
         cached = self._cache.get(_CACHE_KEY)
-        if cached is not None and now < cached[1]:
-            vulns = cached[0]
+        if cached is not None and now < cached[2]:
+            vulns, notes = cached[0], cached[1]
         else:
             # Raises CredentialNotFoundError when unset -- a config error the
             # server degrades non-retryably, per the adapters/base.py taxonomy.
             token = self._credentials.get("vulncheck", "api_key")
-            vulns = await self._fetch_all_pages(token)
-            self._cache[_CACHE_KEY] = (vulns, now + CACHE_TTL_SECONDS)
+            vulns, notes = await self._fetch_all_pages(token)
+            self._cache[_CACHE_KEY] = (vulns, notes, now + CACHE_TTL_SECONDS)
 
         latency_ms = (time.monotonic() - t_start) * 1000
         log_tool_call(
@@ -285,7 +285,8 @@ class VulnCheckAdapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(vulns),
             latency_ms=latency_ms,
-            status="ok",
+            status="partial" if notes else "ok",
+            error="; ".join(notes) or None,
         )
         return VulnFetchResult(
             vulns=vulns,
@@ -295,9 +296,10 @@ class VulnCheckAdapter:
             record_count=len(vulns),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=["kev_catalog"],
+            partial_failure=notes,
         )
 
-    async def _fetch_all_pages(self, token: str) -> list[dict[str, Any]]:
+    async def _fetch_all_pages(self, token: str) -> tuple[list[dict[str, Any]], list[str]]:
         """Walk the index's pages, honouring ``_meta.total_pages``.
 
         The first draft fetched one page and warned that it had probably
@@ -314,6 +316,7 @@ class VulnCheckAdapter:
         understood = 0
         page = 1
         total_pages = 1
+        total_documents: object = None
 
         async with self._make_client(token) as client:
             while page <= min(total_pages, MAX_PAGES):
@@ -321,7 +324,7 @@ class VulnCheckAdapter:
                     _INDEX_URL, params={"limit": PAGE_LIMIT, "page": page}
                 )
                 resp.raise_for_status()
-                entries, meta = self._parse_page(resp.json())
+                entries, meta = self._parse_page(read_json(resp, "VulnCheck KEV"))
 
                 for entry in entries:
                     if not isinstance(entry, dict):
@@ -332,6 +335,7 @@ class VulnCheckAdapter:
                         vulns.extend(records)
                 seen += len(entries)
 
+                total_documents = meta.get("total_documents")
                 reported = meta.get("total_pages")
                 if isinstance(reported, int) and reported > 0:
                     total_pages = reported
@@ -339,13 +343,11 @@ class VulnCheckAdapter:
                     break  # defensive: an empty page ends the walk
                 page += 1
 
-        if total_pages > MAX_PAGES:
-            logger.warning(
-                "VulnCheck reported %d pages; stopped at the %d-page ceiling, "
-                "so the catalog is truncated.",
-                total_pages,
-                MAX_PAGES,
-            )
+        notes = (
+            [capped_note("VulnCheck KEV", seen, MAX_PAGES, total_documents)]
+            if total_pages > MAX_PAGES
+            else []
+        )
 
         guard_parsed(
             "VulnCheck KEV",
@@ -354,14 +356,14 @@ class VulnCheckAdapter:
             items_seen=seen,
             items_understood=understood,
         )
-        return vulns
+        return vulns, notes
 
     def _parse_page(self, body: Any) -> tuple[list[Any], dict[str, Any]]:
         """Split one page body into its entries and ``_meta``.
 
         A malformed body is an *upstream* problem, so it raises ``RuntimeError``
         rather than ``ValueError``: the server tool reserves ``ValueError`` for
-        caller mistakes it surfaces verbatim, and degrades everything else to an
+        caller mistakes it shows to the client, and degrades everything else to an
         "unverified" ledger entry (see ``adapters/base.py``).
         """
         if not isinstance(body, dict):

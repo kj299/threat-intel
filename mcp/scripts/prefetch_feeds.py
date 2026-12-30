@@ -407,10 +407,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nwrote {out} ({len(text)} bytes)")
 
     if args.require_records:
-        consulted = sum(
-            len(payload[s]["sources_consulted"]) for s in ("iocs", "vulns")
+        # A `partial` source answered, with records; only `unverified` did not.
+        answered = sum(
+            len(payload[s]["sources_consulted"])
+            + sum(d["status"] == "partial" for d in payload[s]["sources_degraded"])
+            for s in ("iocs", "vulns")
         )
-        if consulted == 0:
+        if answered == 0:
             print("::error::every source degraded — no feed data to report on")
             return 1
     return 0

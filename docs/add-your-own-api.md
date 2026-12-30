@@ -33,14 +33,15 @@ looks for one anywhere else.
 export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json
 ```
 
-**3. Check it.** This calls nothing, and tells you which variables your keys go in.
+**3. Check it.** This calls nothing, and tells you which variables your keys go in. It refuses
+an entry whose address is still the example's, so put your vendor's in first.
 
 ```bash
 python -m threat_intel_mcp.custom check
 ```
 
 ```text
-ok       vendor_feed (iocs, tier 2) calls api.vendor.example
+ok       vendor_feed (iocs, tier 2) calls <your vendor's host>
          no usable key yet: set CUSTOM_VENDOR_FEED_API_KEY, or store it in Vault
 ```
 

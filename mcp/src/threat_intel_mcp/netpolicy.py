@@ -6,11 +6,13 @@ stolen credentials or scraped data off the box. This module provides an httpx
 ``request`` event hook that rejects any request whose host is not in an explicit
 per-adapter allowlist, before the request leaves the process.
 
-Each adapter declares the single host it legitimately talks to and installs the
-hook on its client. The guard runs on every hop, so an adapter that follows a
+Each adapter declares the hosts it legitimately talks to and installs the hook
+on its client. The guard runs on every hop, so an adapter that follows a
 redirect (OpenPhish, whose feed URL 30x's to its GitHub mirror) or falls back to a
 mirror (CISA KEV, to the official cisagov/kev-data repository) must allowlist each
-host it may land on; every other adapter talks to one host and allows one. This is the application-level half of the issue #1 security checklist's
+host it may land on, and so must a feed of the operator's own (``custom/``) whose
+sign-in address is on another host. Every other adapter talks to one host and
+allows one. This is the application-level half of the issue #1 security checklist's
 "egress allowlist"; a network/proxy-level allowlist remains recommended in
 production as defence in depth.
 """

@@ -13,7 +13,7 @@ Those blocks are the error-taxonomy contract from ``adapters/base.py`` applied
 at the tool layer:
 
 * ``ValueError`` is a **caller** error (bad ``indicator_type``, empty list, over
-  the per-call cap) and is re-raised verbatim, never degraded — degrading it
+  the per-call cap) and is shown to the client, never degraded — degrading it
   would hide a typo behind an honest-looking empty result.
 * ``CredentialError`` / ``KeyError`` (VirusTotal only; EPSS and OSV are keyless)
   degrade to an empty verdict naming the missing key.
@@ -86,7 +86,7 @@ async def test_virustotal_upstream_failure_degrades(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_virustotal_caller_error_reraised(monkeypatch):
-    """``ValueError`` is a caller mistake and is surfaced verbatim, not
+    """``ValueError`` is a caller mistake and is shown to the client, not
     degraded."""
     _patch_enrich(monkeypatch, "_virustotal", ValueError("indicator_type must be ip or domain"))
     with pytest.raises(ValueError, match="indicator_type"):

@@ -91,7 +91,9 @@ class MyGraphQLFeed(ProtocolAdapter):
         # headers = {self._creds.auth_header: f"{self._creds.auth_scheme} {self._creds.token}"}
         # transport = AIOHTTPTransport(url=self._creds.endpoint, headers=headers)
         # async with Client(transport=transport) as session:
-        #     data = await session.execute(gql(MY_QUERY), {"since": time_range})
+        #     # parse_time_range (adapters/base.py) reads "24h", "3w" or "6mo".
+        #     since = (datetime.now(timezone.utc) - parse_time_range(time_range)).isoformat()
+        #     data = await session.execute(gql(MY_QUERY), {"since": since})
         # return data["indicators"]
         ...
 

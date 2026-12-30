@@ -84,7 +84,7 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import AccountLimitError, FetchResult, guard_parsed
+from .base import AccountLimitError, FetchResult, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +275,7 @@ class PulsediveAdapter:
                         "Retrying will not help until one of those changes."
                     )
                 resp.raise_for_status()
-                body = resp.json()
+                body = read_json(resp, "Pulsedive")
 
             iocs = _parse_body(body)
             self._cache[_CACHE_KEY] = (iocs, time.monotonic() + CACHE_TTL_SECONDS)

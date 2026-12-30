@@ -29,7 +29,7 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, parse_time_range
+from .base import FetchResult, capped_note, guard_parsed, parse_time_range, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +272,7 @@ class OTXAdapter:
             resp.raise_for_status()
             pages_fetched += 1
 
-            data = resp.json()
+            data = read_json(resp, "AlienVault OTX")
             envelope_found = envelope_found or "results" in data
             pulses = data.get("results", [])
             # A pulse carrying an 'indicators' list is one we read. Pulses whose

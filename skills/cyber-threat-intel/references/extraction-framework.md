@@ -34,7 +34,7 @@ The same discrimination and correct-classification rules apply to the other host
 
 One row per technique observed. `tactic | technique_id | technique_name | sub_technique_id | sub_technique_name | procedure_details | detection_method | data_sources | platforms | permissions_required | mitigations | source`
 
-Tactics to cover if present: Reconnaissance, Resource Development, Initial Access, Execution, Persistence, Privilege Escalation, Defense Evasion, Credential Access, Discovery, Lateral Movement, Collection, Command and Control, Exfiltration, Impact.
+Tactics to cover if present: Reconnaissance, Resource Development, Initial Access, Execution, Persistence, Privilege Escalation, Stealth, Defense Impairment, Credential Access, Discovery, Lateral Movement, Collection, Command and Control, Exfiltration, Impact.
 
 ## D. Pattern Analysis
 

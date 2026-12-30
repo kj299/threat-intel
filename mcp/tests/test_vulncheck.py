@@ -167,7 +167,7 @@ async def test_a_missing_credential_degrades_non_retryably(
 
 @pytest.mark.asyncio
 async def test_an_unknown_feed_type_is_a_caller_error(httpx_mock: HTTPXMock) -> None:
-    """ValueError is reserved for caller mistakes and surfaces verbatim."""
+    """ValueError is reserved for caller mistakes, which the client is shown."""
     adapter = VulnCheckAdapter(_Creds())
 
     with pytest.raises(ValueError, match="Unknown feed_type"):
