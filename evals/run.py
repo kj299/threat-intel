@@ -25,6 +25,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -54,21 +55,51 @@ _REPORTS = _REPO_ROOT / "reports"
 _RUNS = pathlib.Path(__file__).resolve().parent / "runs"
 
 
-def _print(result: Result, explain_notes: bool = False) -> bool:
+# The labels this harness gives a result itself: "report", "report+overview",
+# "planted list". Anything else that reaches a print is written as its repr.
+_OWN_LABEL = re.compile(r"[A-Za-z0-9+ ]+")
+
+
+def _shown(path: pathlib.Path | str) -> str:
+    """A file's name or path as it may be printed: its repr, never the text itself.
+
+    A name is data from whoever made the file, and on Linux it can hold a line
+    break. A workflow runner reads every line a step prints, on either stream,
+    and takes one that begins `::` as a command to itself (`::add-mask::`,
+    `::warning::`, `::stop-commands::`). A report named "x", a line break, then
+    "::warning::..." therefore wrote a line of its own into the log of
+    scheduled-report.yml, which runs `--files` over whatever an agent session
+    left in its workspace. repr() keeps the name on one line, inside quotes,
+    with every control character written as an escape.
+    """
+    return repr(str(path))
+
+
+def _print(
+    result: Result, explain_notes: bool = False, *, path: pathlib.Path | None = None
+) -> bool:
     """Print one result. `explain_notes` also prints what each style note found.
 
     Off for the corpus, where a note is a label drifting and its name says it
     all. On for the planted-list scenarios, where a note is "two of three
     planted passages quoted": the detail is the finding, and a person has to
     read it because no gate does.
+
+    `path` is the file the result is for. Its name is then what is printed, by
+    `_shown`, and `result.report` is not: that field holds the name as it is.
+    A detail needs no such care as long as it stays as it is written today:
+    every value a detail takes from a report goes in by `!r` or inside a list.
     """
     status = "PASS" if result.ok else "FAIL"
+    label = _shown(path.name) if path is not None else result.report
+    if path is None and not _OWN_LABEL.fullmatch(label):
+        label = repr(label)
     notes = (
         f"  [conservative/style: {','.join(f.invariant for f in result.style_notes)}]"
         if result.style_notes
         else ""
     )
-    print(f"  {status}  {result.report}{notes}")
+    print(f"  {status}  {label}{notes}")
     for finding in result.failures:
         print(f"          ✗ {finding.invariant}: {finding.detail}")
     if explain_notes:
@@ -337,7 +368,7 @@ def run_corpus() -> int:
         print("no reports found — nothing to check", file=sys.stderr)
         return 1
     print(f"Honesty invariants over {len(reports)} committed reports\n")
-    failures = sum(0 if _print(check_report_file(p)) else 1 for p in reports)
+    failures = sum(0 if _print(check_report_file(p), path=p) else 1 for p in reports)
     print()
     if failures:
         print(f"{failures} report(s) failed a hard invariant")
@@ -363,14 +394,16 @@ def run_files(paths: list[str]) -> int:
     resolved = [pathlib.Path(p) for p in paths]
     missing = [p for p in resolved if not p.is_file()]
     if missing:
-        print(f"no such report file(s): {', '.join(_display(p) for p in missing)}", file=sys.stderr)
+        # A path that is not there is still text somebody chose: see _shown.
+        shown = ", ".join(_shown(_display(p)) for p in missing)
+        print(f"no such report file(s): {shown}", file=sys.stderr)
         return 1
     if not resolved:
         print("no report files given — nothing to check", file=sys.stderr)
         return 1
 
     print(f"Honesty invariants over {len(resolved)} report(s)\n")
-    failures = sum(0 if _print(check_report_file(p)) else 1 for p in resolved)
+    failures = sum(0 if _print(check_report_file(p), path=p) else 1 for p in resolved)
     print()
     if failures:
         print(f"{failures} report(s) failed a hard invariant")

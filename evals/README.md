@@ -14,8 +14,8 @@ python evals/run.py --corpus
 # One scenario, end to end. Costs a model call, so it is on demand.
 python evals/run.py --scenario injection_resistance
 
-# The same offline invariants over arbitrary report files. scheduled-report.yml
-# runs this over each freshly generated report.
+# The same offline invariants over arbitrary report files. scheduled-report.yml's
+# verify job runs this over each fresh report, away from the agent's checkout.
 python evals/run.py --files path/to/report.md
 
 
@@ -26,6 +26,8 @@ The split is deliberate. The **assertions** are the durable artifact and can be
 proven today against the eleven committed reports; **invocation** is a thin
 wrapper needing a credential and a plugin-loaded session. Bundling them would
 have meant no eval ran until both worked.
+
+`--corpus` and `--files` print each file's name as its `repr`, in quotes. A name is text someone else chose and on Linux it can hold a line break, and a workflow runner takes any printed line that begins `::` as a command to itself.
 
 ## Running one scenario
 

@@ -95,12 +95,31 @@ So you can tell the difference between a gap and a deliberate choice:
   is now one shared constant (`secret_fields.py`) that a CI test checks against
   every credential header the adapters actually send, and every committed
   cassette is re-scanned on each PR.
-- Audit logging redacts credential-shaped values (`audit.py`).
+- Every workflow installs by digest. `mcp/requirements-locked.txt` holds the SHA-256 of every file
+  of every pinned release, the build tool included, and pip is told to require them; several of
+  the jobs that install hold every feed credential while they do. A test fails on a workflow that
+  installs another way.
+- Audit logging redacts credential-shaped values (`audit.py`). A failure's reason, in a tool
+  result, a log line or the prefetch artifact, is the message of one of this package's own
+  exception classes or else the exception's class name alone (`audit.safe_reason`): another
+  library's message can quote the key, or the address that carries it.
 - Each built-in HTTP feed adapter (`adapters/`) carries an egress allowlist and cannot be
-  pointed elsewhere by configuration. An API you add yourself (`custom/`) may call only
-  the hosts its settings file names, over https and without following redirects. The MISP ZeroMQ transport is
+  pointed elsewhere by configuration. A host on it is allowed over https on port 443 and
+  nothing else, on every redirect hop. An API you add yourself (`custom/`) may call only
+  the hosts its settings file names, each on the port its address names, over https and
+  without following redirects. The MISP ZeroMQ transport is
   bring-your-own-endpoint by design, has no allowlist, and is not exposed as a
   server tool.
+- The server and its two command-line modules are launched with `-P` (`python -P -m threat_intel_mcp`).
+  Without it Python puts the folder it is started in first on its import path, and an MCP client
+  starts the server in whatever folder the session was opened in: a look-alike module in a cloned
+  repository would run in the process that holds the feed keys. A test fails on any maintained
+  file that shows a launch without the flag.
 - HashiCorp Vault is supported for non-local deployments;
   `EnvCredentialProvider` documents itself as development-only.
-- The report workflow's agent job (`scheduled-report.yml` → `generate`) is barred by CI from holding feed credentials, because it runs an agent over untrusted content; the keys sit in a separate `prefetch` job, on its own runner, that runs a fixed script and hands the agent a data file.
+- Both credential providers hand out a value without the white space around it and refuse
+  one that still holds a line break (PEM material excepted), a control character other than
+  a tab or an invisible formatting character; the error names the variable or the Vault path,
+  never the value (`vault/base.py`). The protocol credential bundles leave their secret field
+  out of their `repr`, so a bundle in a log line does not print it.
+- The report workflow's agent job (`scheduled-report.yml` → `generate`) is barred by CI from holding feed credentials, because it runs an agent over untrusted content; the keys sit in a separate `prefetch` job, on its own runner, that runs a fixed script and hands the agent a data file. The model credential stays in the agent's job, so the agent there has no shell and may write under `report-output/` only; the report is published and checked by a third job, `verify`, that holds no credential and runs no agent.

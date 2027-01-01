@@ -51,8 +51,15 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialProvider
-from .base import FetchResult, full_note, guard_parsed, read_json
+from ..vault.base import CredentialProvider, header_credential
+from .base import (
+    CappedAsyncClient,
+    FetchResult,
+    UpstreamFormatError,
+    full_note,
+    guard_parsed,
+    read_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -147,8 +154,8 @@ class URLhausAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        auth_key = self._credentials.get("abusech", "auth_key")
-        return httpx.AsyncClient(
+        auth_key = header_credential(self._credentials.get("abusech", "auth_key"), "abusech", "auth_key")
+        return CappedAsyncClient(
             headers={
                 "Auth-Key": auth_key,
                 "Accept": "application/json",
@@ -180,7 +187,7 @@ class URLhausAdapter:
         t_start = time.monotonic()
         # Fetch the key before opening the client so an unconfigured feed fails
         # fast as a credential error rather than mid-request.
-        self._credentials.get("abusech", "auth_key")
+        header_credential(self._credentials.get("abusech", "auth_key"), "abusech", "auth_key")
 
         now = time.monotonic()
         cached = self._cache.get(_CACHE_KEY)
@@ -225,17 +232,20 @@ class URLhausAdapter:
 def _parse_body(body: Any) -> list[dict[str, Any]]:
     """Parse the URLhaus envelope into ioc_network dicts."""
     if not isinstance(body, dict):
-        raise RuntimeError("URLhaus response was not a JSON object")
+        raise UpstreamFormatError("URLhaus response was not a JSON object")
 
     status = body.get("query_status")
     if isinstance(status, str) and status.strip().lower() not in ("ok", "no_results"):
         # The API reports its own errors in-band with HTTP 200, so a non-ok
         # status parsed past would become a confident empty result.
-        raise RuntimeError(f"URLhaus query_status={status!r}")
+        # Not the status itself: it is the feed's text, and this message is kept.
+        raise UpstreamFormatError(
+            "URLhaus answered with a query_status that is neither ok nor no_results"
+        )
 
     entries = body.get("urls") or []
     if not isinstance(entries, list):
-        raise RuntimeError("URLhaus 'urls' was not an array")
+        raise UpstreamFormatError("URLhaus 'urls' was not an array")
 
     iocs = [
         normalized

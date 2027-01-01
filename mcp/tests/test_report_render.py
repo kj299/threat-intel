@@ -261,6 +261,52 @@ def test_priority_labels_become_chips_inside_tables_only_and_keep_their_text():
     assert "P1-CRITICAL outside a table is plain prose." in page
 
 
+def test_a_priority_label_inside_a_tag_is_left_alone():
+    """REGRESSION (security review, 2027-01-01): the chip pattern ran over a
+    cell's HTML, tags included. ``(P1`` in a link's address or ``P3`` in its
+    title put a ``<span>`` inside the attribute: the tag broke, and the link's
+    ``rel`` and ``data-host`` went with it."""
+    md = (
+        "| item | priority |\n|---|---|\n"
+        '| [advisory](https://example.test/a/(P1)/b "rated P3 now") | P2-HIGH |\n'
+        "| [P4](https://example.test/P5) | (P1) |\n"
+    )
+    page = render_report_page(md, now=_NOW)
+    parsed = _parse(page)
+
+    assert {tag for tag, _ in parsed.tags} <= _TAGS
+    links = parsed.of("a")
+    assert [a["href"] for a in links] == ["https://example.test/a/(P1)/b", "https://example.test/P5"]
+    assert links[0]["title"] == "rated P3 now"
+    assert all(a["rel"] == "noopener noreferrer nofollow" and a["data-host"] == "example.test" for a in links)
+    # Text is still decorated: the label in the second cell, and a link's own text.
+    chips = re.findall(r'<span class="pri p([1-5])">([^<]+)</span>', page)
+    assert chips == [("2", "P2-HIGH"), ("4", "P4"), ("1", "P1")]
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["https:///evil.example/x", "http://", "https://?q=1", "https://:443/x", "http:///", "HTTPS://#frag"],
+)
+def test_a_web_link_with_no_host_is_not_a_link(target):
+    """REGRESSION: ``https:///evil.example/x`` passed the scheme check and was
+    written as a link. It has no host, so it got no ``data-host``: the one link
+    on the page whose destination the reader was not shown."""
+    page = render_report_page(f"[click]({target}) and [fine](https://example.test/x)", now=_NOW)
+    parsed = _assert_inert(page)
+
+    assert parsed.hrefs() == ["https://example.test/x"]
+    assert all(a.get("data-host") for a in parsed.of("a"))
+
+
+def test_every_web_link_on_a_page_shows_its_host():
+    page = render_report_page(
+        "[a](https://example.test/) [b](http://203.0.113.5:8080/x) [c](#top) [d](mailto:x@example.org)", now=_NOW
+    )
+    links = _parse(page).of("a")
+    assert [a.get("data-host") for a in links] == ["example.test", "203.0.113.5", None, None]
+
+
 def test_headings_get_unique_ids_and_the_contents_list_is_plain_anchors():
     md = "## Notes\n\n## Notes\n\n## See [CISA](https://www.cisa.gov/x)\n\n### Sub\n"
     page = render_report_page(md, now=_NOW)

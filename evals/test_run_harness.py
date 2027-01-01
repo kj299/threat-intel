@@ -565,3 +565,84 @@ def test_files_mode_is_reachable_from_the_cli(tmp_path):
     report.write_text(_STANDALONE_OK, encoding="utf-8")
 
     assert harness.main(["--files", str(report)]) == 0
+
+
+# ─── A file's name is never printed as it is ─────────────────────────────────
+#
+# scheduled-report.yml runs `--files` over whatever an agent session left in its
+# workspace, and a workflow runner takes any line a step prints that begins `::`
+# as a command to itself. A name can hold a line break, so a report's name was a
+# way to write such a line.
+
+_COMMAND_NAME = "x.md\n::warning title=planted::from a file name\n::add-mask::PASS"
+
+
+def _command_lines(text: str) -> list[str]:
+    """The lines a runner would read as commands: it trims the left side first."""
+    return [line for line in text.splitlines() if line.lstrip().startswith("::")]
+
+
+def _hostile(directory: pathlib.Path, name: str, body: str) -> pathlib.Path:
+    path = directory / name
+    try:
+        path.write_text(body, encoding="utf-8")
+    except OSError:
+        pytest.skip("this filesystem refuses a line break in a file name")
+    return path
+
+
+@pytest.mark.parametrize("body", [_STANDALONE_OK, "nothing honest here\n"], ids=["pass", "fail"])
+def test_files_mode_prints_no_line_of_the_file_names_making(tmp_path, capsys, body):
+    report = _hostile(tmp_path, _COMMAND_NAME, body)
+
+    harness.run_files([str(report)])
+
+    streams = capsys.readouterr()
+    assert _command_lines(streams.out) == []
+    assert _command_lines(streams.err) == []
+    # Non-vacuity: the name was printed, in the one form that stays on its line.
+    assert repr(_COMMAND_NAME) in streams.out
+
+
+def test_files_mode_names_a_missing_path_on_one_line(tmp_path, capsys):
+    """The same text arrives as an argument when the file is not there."""
+    assert harness.run_files([str(tmp_path / "nope.md\n::error::planted")]) == 1
+
+    err = capsys.readouterr().err
+    assert _command_lines(err) == []
+    assert "no such report file" in err and "planted" in err
+
+
+def test_corpus_mode_prints_no_line_of_a_file_names_making(tmp_path, monkeypatch, capsys):
+    """--corpus prints names too; the glob needs the name to end in .md."""
+    _hostile(tmp_path, "a\n::warning::planted.md", _STANDALONE_OK)
+    monkeypatch.setattr(harness, "_REPORTS", tmp_path)
+
+    assert harness.run_corpus() == 0
+
+    out = capsys.readouterr().out
+    assert _command_lines(out) == []
+    assert repr("a\n::warning::planted.md") in out
+
+
+def test_an_ordinary_name_is_still_there_to_read(tmp_path, capsys):
+    """Quoted, and otherwise as it was: the reader still sees which file."""
+    report = tmp_path / "2026-09-06-threat-intel.md"
+    report.write_text(_STANDALONE_OK, encoding="utf-8")
+
+    assert harness.run_files([str(report)]) == 0
+    assert "  PASS  '2026-09-06-threat-intel.md'" in capsys.readouterr().out
+
+
+def test_the_harness_own_labels_print_plainly_and_nothing_else_does(capsys):
+    """A label with no file behind it is one of the harness's own words, or it
+    is written as its repr: the rule does not rest on who calls `_print`."""
+    ok = harness.Result(report="report+overview")
+    odd = harness.Result(report="planted\n::warning::from a label")
+
+    harness._print(ok)
+    harness._print(odd)
+
+    out = capsys.readouterr().out
+    assert "  PASS  report+overview" in out
+    assert _command_lines(out) == []

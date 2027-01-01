@@ -46,18 +46,18 @@ Merged IOC and CVE records preserve `source_evidence` with source-specific
 confidence, TLP, timestamps and applicable vulnerability annotations. The aggregate
 retains the most restrictive supplied TLP regardless of confidence or input order.
 Missing TLP is not permission to redistribute; account licensing still applies.
-Existing `source` and corroboration tags remain for compatibility.
+Existing `source` and corroboration tags remain for compatibility. Evidence and tags on a merged record are bounded (`MAX_EVIDENCE`, `MAX_EVIDENCE_PER_SOURCE`, `MAX_TAGS` and `MAX_TAGS_WITH_CORROBORATION` in `provenance.py`), and no one source takes more than its share. Evidence that did not fit is counted in `source_evidence_omitted`; a merged CVE record counts the CWEs and references it left out in `cwes_omitted` and `references_omitted`. A `corroborated-by:` tag is written by the merge and by nothing else: one that arrives in a feed's own row is dropped.
 
 Each guarded source has a 300-second overall deadline including retries and backoff,
 in addition to transport timeouts. Callers may override `timeout_seconds` through
 retry options. Cancellation releases a half-open probe without treating caller
 cancellation as an upstream fault. Synchronous credential-provider calls cannot be
-interrupted by an asyncio deadline; external request timeouts still matter.
+interrupted by an asyncio deadline; external request timeouts still matter. A tool that asks one source has the same 300-second limit of its own (`_TOOL_DEADLINE_SECONDS` in `server.py`), lengthened for the paced lookup tools by the pauses their lists need; past it the tool degrades like any other upstream failure. One answer may hold at most 64 MiB once decoded (`MAX_RESPONSE_BYTES`): a larger one is refused with `ResponseTooLargeError` and the rest of it is not read.
 
 Application entrypoints attach redaction to output handlers, so descendant logger
 records are filtered. Embedders adding handlers must attach the redacting filter to
 those handlers. Logging and cassette recording share credential-header names.
-Redaction is defense in depth; never log raw credentials or response bodies.
+Redaction is defense in depth; never log raw credentials or response bodies. The reason recorded for a degraded source is not an exception's own text unless this package wrote it: `audit.safe_reason` repeats the message of a class defined here and gives the class name alone for anything else (an HTTP status error: its status code).
 
 ## Remaining external verification
 

@@ -21,13 +21,15 @@ below has to come from it. A guessed one fails at best.
 **1. Make the settings file.** Keep it outside any repository.
 
 ```bash
-python -m threat_intel_mcp.custom example > ~/threat-intel-feeds.json
+python -P -m threat_intel_mcp.custom example > ~/threat-intel-feeds.json
 ```
 
 The example holds a JSON feed, a TAXII collection, a CVE feed and a lookup. Delete the ones you do not need and edit the rest.
 
 **2. Point the server at it.** The server reads the file this variable names, and never
-looks for one anywhere else.
+looks for one anywhere else. Give the full path (from the root of the disk, or from `~`): a
+relative name would be read from whichever folder the server was started in, which for a server
+an editor starts is the project that is open, so it is refused.
 
 ```bash
 export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json
@@ -37,7 +39,7 @@ export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json
 an entry whose address is still the example's, so put your vendor's in first.
 
 ```bash
-python -m threat_intel_mcp.custom check
+python -P -m threat_intel_mcp.custom check
 ```
 
 ```text
@@ -45,7 +47,7 @@ ok       vendor_feed (iocs, tier 2) calls <your vendor's host>
          no usable key yet: set CUSTOM_VENDOR_FEED_API_KEY, or store it in Vault
 ```
 
-**4. Set the key**, and never in the settings file.
+**4. Set the key**, and never in the settings file. White space around it is removed. A key that still holds a line break, a control character other than a tab or an invisible one is refused, and so is a key that goes in a header and holds a character a header cannot carry; the message says which key and never its value.
 
 ```bash
 export CUSTOM_VENDOR_FEED_API_KEY=...
@@ -55,8 +57,8 @@ export CUSTOM_VENDOR_FEED_API_KEY=...
 first records as the server would hand them on.
 
 ```bash
-python -m threat_intel_mcp.custom try vendor_feed --time-range 7d
-python -m threat_intel_mcp.custom try vendor_lookup --indicator 198.51.100.7
+python -P -m threat_intel_mcp.custom try vendor_feed --time-range 7d
+python -P -m threat_intel_mcp.custom try vendor_lookup --indicator 198.51.100.7
 ```
 
 **6. Restart the server.** It reads the file when it starts. If Claude Code starts it for
@@ -113,7 +115,7 @@ Every feed needs `id`, `name`, `kind`, `tier`, `url`, `auth` and `fields`.
 | Setting | What it is |
 |---|---|
 | `id` | A short name in lower-case letters, digits and `_`. It decides the name of the key's variable |
-| `name` | How reports cite it. It cannot be a built-in feed's name |
+| `name` | How reports cite it. It cannot be a built-in feed's name, however it is spaced or capitalised, and cannot begin or end with a space |
 | `tier` | 1 to 9, from the skill's [source matrix](../skills/cyber-threat-intel/references/source-matrix.md). Commercial threat intelligence is 2 |
 | `url` | The full address, starting `https://` |
 | `method`, `body` | `GET` (the default), or `POST` with a JSON body |
@@ -187,7 +189,8 @@ Add `"otherwise"` to the last two for records where the vendor gives nothing usa
 - **`cves`** need `cve_id`. Optional: `cvss_score`, `cvss_severity`, `cvss_version`, `description`,
   `vulnerability_name`, `vendor_project`, `product`, `published`, `last_modified`, `date_added`,
   `due_date`, `exploit_status` (`known_exploited` or `unknown`), `known_ransomware_use`,
-  `required_action`, `cwes`, `references`, `tags`, `tlp`.
+  `required_action`, `cwes`, `references`, `tags`, `tlp`. A `cvss_version` is kept when it is
+  text that reads as a version (`3.1`, `4.0`) and left out otherwise.
 - **`lookup`** takes any names you like, and returns them under `details`.
 
 For a TAXII 2.1 server, start from the `vendor_taxii` entry in the example and change the address,
@@ -199,14 +202,14 @@ dates.
 Put `{indicator}` where the value goes, in `url`, `params` or `body`. `indicator_types` limits what
 is sent (`IPv4`, `IPv6`, `Domain`, `URL`, `MD5`, `SHA1`, `SHA256`, `CVE`), `max_lookups` caps the
 requests in one call (25 unless set), and `delay_seconds` spaces them out. HTTP 404 means the vendor
-does not know the indicator.
+does not know the indicator. One call has an overall limit: 300 seconds, plus `delay_seconds` and five seconds more for each lookup it may make. Past it the call returns no results and names every indicator under `not_looked_up`, so keep `max_lookups` and `delay_seconds` small enough to finish.
 
 Every indicator you look up is sent to the vendor. Do not look up internal names or addresses.
 
 ## What the server guarantees
 
 - **Your key goes to one place.** It is sent only to the server in `url`, or for `oauth2` to the one
-  in `token_url`, and only over `https`. Redirects are not followed, and a next page on another server
+  in `token_url`, on the port that address names (443 unless it names another), and only over `https`. Redirects are not followed, and a next page on another server or port
   is not fetched.
 - **The file cannot reach your other keys.** A custom feed reads only variables that start with
   `CUSTOM_`, so one with the id `shodan` cannot get at `SHODAN_API_KEY`.
@@ -243,4 +246,8 @@ Every indicator you look up is sent to the vendor. Do not look up internal names
 | `records came back and none fits the settings under fields` | Compare each path and `map` with one real record |
 | `N of M records did not fit` | Usually a type or rating missing from `map`. Map it, or map it to `null` to leave it out |
 | `the API answered with a redirect` | Set `url` to the final address, often one with or without a trailing `/` |
+| `the answer is compressed twice over` | The server asks for gzip or deflate and reads one coding to an answer. Have the endpoint send one of those, or none |
 | `page 2 repeated page 1` | `paging.param` is not the name the vendor uses |
+| `invisible character, or a space at one end` | The message names the stored value: `api_key`, `username`, `password`, `client_id` or `client_secret`. Save it again as one line with nothing around it |
+| `cannot carry, such as a curly quote, an ellipsis or an accented letter` | The key was pasted with a curly quote, an ellipsis or an accented letter in it. Copy it again from the vendor's page |
+| `THREAT_INTEL_CUSTOM_FEEDS: must be the full path of the file` | Give the path from the root of the disk or from `~`. A relative name is refused, and no feed in the file is loaded |

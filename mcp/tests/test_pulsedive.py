@@ -121,8 +121,12 @@ async def test_an_in_band_error_is_raised_not_parsed_past(adapter, httpx_mock: H
         json={"error": "Invalid query", "results": []},
     )
 
-    with pytest.raises(RuntimeError, match="Invalid query"):
+    # That it failed, in this package's words. What the feed said is not
+    # repeated: an error message is read by a model as readily as a record is
+    # (tests/test_upstream_text.py).
+    with pytest.raises(RuntimeError, match="an error in the body") as excinfo:
         await adapter.fetch()
+    assert "Invalid query" not in str(excinfo.value)
 
 
 @pytest.mark.asyncio

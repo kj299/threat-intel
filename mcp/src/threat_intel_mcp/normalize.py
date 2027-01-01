@@ -14,9 +14,9 @@ from typing import Any
 
 import jsonschema
 
-from .provenance import merge_evidence
+from .provenance import merge_evidence, merge_tags
 
-from .sanitize import sanitize_iocs
+from .sanitize import failed_rules, sanitize_iocs, shown
 from .indicator_values import valid_value
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 _IOC_NETWORK_SCHEMA: dict[str, Any] = json.loads(
     files(__package__).joinpath("ioc_network.schema.json").read_text()
 )
+
+_IOC_TYPES = frozenset(_IOC_NETWORK_SCHEMA["properties"]["type"]["enum"])
 
 # FormatChecker enforces "format": "date-time" on first_seen/last_seen at
 # runtime (requires the rfc3339-validator package, declared in pyproject).
@@ -43,11 +45,21 @@ def validate_iocs(iocs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for ioc in iocs:
         errors = list(_validator.iter_errors(ioc))
         if errors:
+            # What failed, the type, and how long the value was: never the
+            # value, and never the schema's own message, which quotes it. Both
+            # are the feed's text, and this line is a WARNING. The type is
+            # named only when it is one the schema lists, which is then this
+            # package's word and not the feed's. The value itself goes to
+            # DEBUG, as a repr cut to a length.
+            value, kind = ioc.get("value"), ioc.get("type")
             logger.warning(
-                "Dropping invalid IOC (schema validation failed): value=%r errors=%s",
-                ioc.get("value", "?"),
-                [e.message for e in errors],
+                "Dropping invalid IOC (schema validation failed): type %s, value of %s characters, failed: %s",
+                kind if isinstance(kind, str) and kind in _IOC_TYPES else "not one the schema lists",
+                len(value) if isinstance(value, str) else "no",
+                failed_rules(errors, _IOC_NETWORK_SCHEMA["properties"]),
             )
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Dropped IOC: value=%s", shown(value))
         elif not valid_value(ioc["type"], ioc["value"]):
             logger.warning("Dropping IOC whose value is invalid for type %s", ioc["type"])
         else:
@@ -68,15 +80,8 @@ def _merge_duplicate(kept: dict[str, Any], other: dict[str, Any]) -> dict[str, A
     is signal, not noise).
     """
     merged = merge_evidence(kept, other)
-    tags = list(merged.get("tags", []))
-    for tag in other.get("tags", []):
-        if tag not in tags:
-            tags.append(tag)
-    other_source = other.get("source")
-    if other_source and other_source != merged.get("source"):
-        corroboration = f"corroborated-by:{other_source}"
-        if corroboration not in tags:
-            tags.append(corroboration)
+    # Bounded, like the evidence: see ``provenance.merge_tags``.
+    tags = merge_tags(merged, other)
     if tags:
         merged["tags"] = tags
     return merged

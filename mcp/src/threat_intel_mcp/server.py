@@ -20,10 +20,11 @@ An operator's own APIs: a settings file named by THREAT_INTEL_CUSTOM_FEEDS (docs
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
-
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, TypeVar
 
 # mcp 2.0.0 removed mcp.server.fastmcp; MCPServer is the successor and keeps
 # a compatible .tool() decorator and .run() (stdio remains the default).
@@ -54,6 +55,7 @@ from .adapters.shodan import ShodanAdapter, FEED_TYPES as SHODAN_FEED_TYPES
 from .adapters.virustotal import (
     VirusTotalAdapter,
     INDICATOR_TYPES as VT_INDICATOR_TYPES,
+    _DEFAULT_RATE_LIMIT_DELAY as VT_SECONDS_PER_LOOKUP,
 )
 from .adapters.vulncheck import (
     VulnCheckAdapter,
@@ -61,11 +63,11 @@ from .adapters.vulncheck import (
 )
 from .audit import log_tool_call, redact_url
 from .custom import load_custom_feeds
-from .custom.adapter import CustomFeedError
+from .custom.adapter import DEFAULT_MAX_LOOKUPS, CustomFeedError
 from .fanout import FeedSource, fan_out
 from .normalize import finalize_iocs
 from .resilience import CircuitBreaker
-from .vault.base import CredentialError
+from .vault.base import CredentialError, CredentialUnusableError
 from .vault.factory import credential_provider_from_env
 from .vulns import VulnFeedSource, fan_out_vulns, finalize_vulns
 
@@ -75,6 +77,8 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 mcp = MCPServer(
     "threat-intel-mcp",
@@ -153,6 +157,21 @@ _CONFIG_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
+def _credential_reason(exc: BaseException, when_absent: str) -> str:
+    """What a single-feed tool says when it could not get or use its credential.
+
+    ``when_absent`` for a key that is not there, and as before for a provider
+    that failed. A key that is there and cannot be sent is another thing: "not
+    configured. Set X" sent the operator to set a key that was set. That one is
+    described by its own message (``CredentialUnusableError``), which is worded
+    in this package, names the setting and the kind of character, and never
+    holds the value.
+    """
+    if isinstance(exc, CredentialUnusableError):
+        return redact_url(str(exc))
+    return when_absent
+
+
 def _degraded_tool_result(
     source: str, tier: int, partial: list[str], error: str
 ) -> dict[str, Any]:
@@ -225,6 +244,21 @@ for _problem in _custom.errors:
     logger.warning("Custom feed left out: %s", _problem)
 
 
+# One overall limit on a tool that asks one source, the same one the fan-out
+# gives each of its sources (``resilience.guarded_fetch``). Each request has its
+# own timeouts, but a feed that answers every page promptly and never sends the
+# last one, or sends its body a byte at a time, passes all of them; without
+# this a single-feed tool had no end of its own. Past it the tool degrades
+# like any other upstream failure (``TimeoutError``).
+_TOOL_DEADLINE_SECONDS = 300.0
+
+
+async def _within(call: Awaitable[_T], extra: float = 0.0) -> _T:
+    """``call`` under the overall limit, plus ``extra`` seconds for paced work."""
+    async with asyncio.timeout(_TOOL_DEADLINE_SECONDS + max(0.0, extra)):
+        return await call
+
+
 class CallerError(ToolError, ValueError):
     """The caller's own mistake, in words the caller gets to read.
 
@@ -292,14 +326,14 @@ async def qfeeds_fetch_iocs(
            "access_level": "premium"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _qfeeds.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_qfeeds.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("Q-Feeds credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "Q-Feeds",
             _qfeeds.tier,
             feed_types or list(QFEEDS_FEED_TYPES.keys()),
-            "Q-Feeds credential not configured. Set QFEEDS_API_KEY.",
+            _credential_reason(exc, "Q-Feeds credential not configured. Set QFEEDS_API_KEY."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -364,7 +398,7 @@ async def abuseipdb_fetch_blocklist(
            "access_level": "free"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _abuseipdb.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_abuseipdb.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except (CredentialError, KeyError) as exc:
@@ -373,7 +407,7 @@ async def abuseipdb_fetch_blocklist(
             "AbuseIPDB",
             _abuseipdb.tier,
             ["blacklist"],
-            "AbuseIPDB credential not configured. Set ABUSEIPDB_API_KEY.",
+            _credential_reason(exc, "AbuseIPDB credential not configured. Set ABUSEIPDB_API_KEY."),
         )
     except Exception as exc:
         logger.warning("AbuseIPDB upstream fetch failed: %s", type(exc).__name__)
@@ -444,7 +478,12 @@ async def virustotal_enrich_iocs(
            would inflate the badge (R4).
     """
     try:
-        return await _virustotal.enrich(indicators, indicator_type=indicator_type)
+        return await _within(
+            _virustotal.enrich(indicators, indicator_type=indicator_type),
+            # Paced at one lookup every 15 seconds by design, so the limit grows
+            # with the list: the pause and a few seconds for each answer.
+            extra=len(indicators) * (VT_SECONDS_PER_LOOKUP + 5.0),
+        )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except (CredentialError, KeyError) as exc:
@@ -458,7 +497,7 @@ async def virustotal_enrich_iocs(
             "latency_ms": 0.0,
             "looked_up": [],
             "failed": list(indicators),
-            "error": "VirusTotal credential not configured. Set VIRUSTOTAL_API_KEY.",
+            "error": _credential_reason(exc, "VirusTotal credential not configured. Set VIRUSTOTAL_API_KEY."),
         }
     except Exception as exc:
         logger.warning("VirusTotal enrichment failed: %s", type(exc).__name__)
@@ -504,7 +543,7 @@ async def epss_enrich_cves(
         NVD, so a reserved or brand-new id legitimately has no score.
     """
     try:
-        result = await _epss.enrich(cves, date=date)
+        result = await _within(_epss.enrich(cves, date=date))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -547,7 +586,9 @@ async def osv_enrich_cves(cves: list[str]) -> dict[str, Any]:
         a CVE in proprietary software legitimately has no record.
     """
     try:
-        result = await _osv.enrich(cves)
+        # One request after another, up to four for each CVE (its record, then
+        # up to three aliases), so the limit grows with the list.
+        result = await _within(_osv.enrich(cves), extra=len(cves) * 3.0)
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -596,14 +637,14 @@ async def otx_fetch_iocs(
            "access_level": "free"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _otx.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_otx.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("OTX credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "AlienVault OTX",
             _otx.tier,
             ["subscribed"],
-            "OTX credentials not configured. Set OTX_API_KEY environment variable.",
+            _credential_reason(exc, "OTX credentials not configured. Set OTX_API_KEY environment variable."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -673,14 +714,14 @@ async def shodan_fetch_iocs(
            "access_level": "premium"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _shodan.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_shodan.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("Shodan credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "Shodan",
             _shodan.tier,
             feed_types or list(SHODAN_FEED_TYPES.keys()),
-            "Shodan credential not configured. Set SHODAN_API_KEY.",
+            _credential_reason(exc, "Shodan credential not configured. Set SHODAN_API_KEY."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -751,14 +792,14 @@ async def greynoise_fetch_iocs(
            "access_level": "enterprise"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _greynoise.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_greynoise.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("GreyNoise credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "GreyNoise",
             _greynoise.tier,
             feed_types or list(GREYNOISE_FEED_TYPES.keys()),
-            "GreyNoise credential not configured. Set GREYNOISE_API_KEY.",
+            _credential_reason(exc, "GreyNoise credential not configured. Set GREYNOISE_API_KEY."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -811,12 +852,12 @@ async def anyrun_fetch_iocs(
         latency_ms, feed_types_fetched, partial_failure, coverage_ledger_entry.
     """
     try:
-        result = await _anyrun.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_anyrun.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("ANY.RUN credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "ANY.RUN", _anyrun.tier, feed_types or list(ANYRUN_FEED_TYPES.keys()),
-            "ANY.RUN credential not configured. Set ANYRUN_API_KEY.",
+            _credential_reason(exc, "ANY.RUN credential not configured. Set ANYRUN_API_KEY."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -868,12 +909,12 @@ async def intel471_fetch_iocs(
         latency_ms, feed_types_fetched, partial_failure, coverage_ledger_entry.
     """
     try:
-        result = await _intel471.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_intel471.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("Intel 471 credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "Intel 471", _intel471.tier, feed_types or list(INTEL471_FEED_TYPES.keys()),
-            "Intel 471 credentials not configured. Set INTEL471_EMAIL and INTEL471_API_KEY.",
+            _credential_reason(exc, "Intel 471 credentials not configured. Set INTEL471_EMAIL and INTEL471_API_KEY."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -918,12 +959,12 @@ async def censys_fetch_iocs(
         latency_ms, feed_types_fetched, partial_failure, coverage_ledger_entry.
     """
     try:
-        result = await _censys.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_censys.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         logger.warning("Censys credential error: %s", type(exc).__name__)
         return _degraded_tool_result(
             "Censys", _censys.tier, feed_types or list(CENSYS_FEED_TYPES.keys()),
-            "Censys credentials not configured. Set CENSYS_API_ID and CENSYS_API_SECRET.",
+            _credential_reason(exc, "Censys credentials not configured. Set CENSYS_API_ID and CENSYS_API_SECRET."),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -974,7 +1015,7 @@ async def threatfox_fetch_iocs(
         is implied merely by credential configuration.
     """
     try:
-        result = await _threatfox.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_threatfox.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except ThreatFoxAPIStatusError as exc:
@@ -982,11 +1023,11 @@ async def threatfox_fetch_iocs(
             "ThreatFox", _threatfox.tier,
             feed_types or list(THREATFOX_FEED_TYPES.keys()), str(exc),
         )
-    except CredentialError:
+    except CredentialError as exc:
         return _degraded_tool_result(
             "ThreatFox", _threatfox.tier,
             feed_types or list(THREATFOX_FEED_TYPES.keys()),
-            "ABUSECH_AUTH_KEY missing or credential provider unavailable",
+            _credential_reason(exc, "ABUSECH_AUTH_KEY missing or credential provider unavailable"),
         )
     except Exception as exc:
         logger.warning("ThreatFox upstream fetch failed: %s", type(exc).__name__)
@@ -1050,7 +1091,7 @@ async def openphish_fetch_iocs(
            "access_level": "free"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _openphish.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_openphish.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1106,7 +1147,7 @@ async def urlhaus_fetch_iocs(
         latency_ms, feed_types_fetched, partial_failure, coverage_ledger_entry.
     """
     try:
-        result = await _urlhaus.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_urlhaus.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1163,7 +1204,7 @@ async def feodo_fetch_iocs(
         latency_ms, feed_types_fetched, partial_failure, coverage_ledger_entry.
     """
     try:
-        result = await _feodo.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_feodo.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1226,7 +1267,7 @@ async def pulsedive_fetch_iocs(
         latency_ms, feed_types_fetched, partial_failure, coverage_ledger_entry.
     """
     try:
-        result = await _pulsedive.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_pulsedive.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1341,7 +1382,7 @@ async def cisa_kev_fetch_cves(
            "access_level": "free"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _cisa_kev.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_cisa_kev.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1410,7 +1451,7 @@ async def vulncheck_fetch_cves(
            it consulted.
     """
     try:
-        result = await _vulncheck.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_vulncheck.fetch(time_range=time_range, feed_types=feed_types))
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except (CredentialError, KeyError) as exc:
@@ -1419,7 +1460,7 @@ async def vulncheck_fetch_cves(
             "VulnCheck KEV",
             1,
             feed_types or list(VULNCHECK_FEED_TYPES.keys()),
-            "VulnCheck credential not configured. Set VULNCHECK_API_KEY.",
+            _credential_reason(exc, "VulnCheck credential not configured. Set VULNCHECK_API_KEY."),
         )
     except Exception as exc:
         logger.warning("VulnCheck upstream fetch failed: %s", type(exc).__name__)
@@ -1483,7 +1524,7 @@ async def nvd_fetch_cves(
            "access_level": "free"}] so the Coverage Ledger marks it consulted.
     """
     try:
-        result = await _nvd.fetch(time_range=time_range, feed_types=feed_types)
+        result = await _within(_nvd.fetch(time_range=time_range, feed_types=feed_types))
     except (CredentialError, KeyError) as exc:
         # Only a provider *failure* (e.g. Vault outage) reaches here — a missing
         # key falls back to unauthenticated inside the adapter.
@@ -1492,7 +1533,7 @@ async def nvd_fetch_cves(
             "NVD",
             1,
             feed_types or list(NVD_FEED_TYPES.keys()),
-            "NVD credential provider unavailable",
+            _credential_reason(exc, "NVD credential provider unavailable"),
         )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
@@ -1633,7 +1674,11 @@ async def custom_enrich_indicators(feed: str, indicators: list[str]) -> dict[str
     if not indicators:
         raise CallerError("indicators is empty")
     try:
-        result = await lookup.lookup(indicators)
+        # The operator's own pace (delay_seconds) for each lookup it may make.
+        asked = min(len(indicators), lookup.cfg.get("max_lookups", DEFAULT_MAX_LOOKUPS))
+        result = await _within(
+            lookup.lookup(indicators), extra=asked * (lookup.cfg.get("delay_seconds", 0) + 5.0)
+        )
     except Exception as exc:
         # Every message these raise is written here, without vendor text or keys.
         known = isinstance(exc, (CredentialError, AccountLimitError, CustomFeedError, UpstreamFormatError))

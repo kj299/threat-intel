@@ -208,7 +208,8 @@ class TestFanOut:
             retry_kwargs={"retries": 1, "jitter": False, "sleep": _no_sleep},
         )
         assert a.calls == 2
-        assert result["sources_degraded"][0]["error"] == "RuntimeError: timeout"
+        # The class and not the message, as in the IOC fan-out.
+        assert result["sources_degraded"][0]["error"] == "RuntimeError"
 
     @pytest.mark.asyncio
     async def test_degraded_reason_never_carries_a_query_string_key(self, caplog):
@@ -225,7 +226,7 @@ class TestFanOut:
                 [_source(a)], retry_kwargs={"retries": 0, "jitter": False, "sleep": _no_sleep}
             )
         error = result["sources_degraded"][0]["error"]
-        assert "SECRETKEY123456" not in error
+        assert error == "HTTPStatusError: HTTP 403"
         assert "SECRETKEY123456" not in caplog.text
 
     @pytest.mark.asyncio

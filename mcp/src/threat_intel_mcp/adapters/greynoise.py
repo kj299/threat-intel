@@ -39,8 +39,16 @@ import httpx
 
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, parse_time_range, read_json
+from ..vault.base import CredentialProvider, header_credential
+from .base import (
+    CappedAsyncClient,
+    FetchResult,
+    capped_note,
+    guard_parsed,
+    parse_time_range,
+    read_json,
+    remember,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -167,8 +175,8 @@ class GreyNoiseAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        api_key = self._credentials.get("greynoise", "api_key")
-        return httpx.AsyncClient(
+        api_key = header_credential(self._credentials.get("greynoise", "api_key"), "greynoise", "api_key")
+        return CappedAsyncClient(
             headers={
                 "key": api_key,
                 "Accept": "application/json",
@@ -200,7 +208,7 @@ class GreyNoiseAdapter:
 
         last_seen = _time_range_to_gnql(time_range)  # a caller error, before any request
 
-        api_key = self._credentials.get("greynoise", "api_key")  # fail fast
+        api_key = header_credential(self._credentials.get("greynoise", "api_key"), "greynoise", "api_key")  # fail fast
 
         t_start = time.monotonic()
         all_iocs: list[dict[str, Any]] = []
@@ -333,6 +341,6 @@ class GreyNoiseAdapter:
             items_understood=understood,
         )
 
-        self._cache[query] = (iocs, notes, now + CACHE_TTL_SECONDS)
+        remember(self._cache, query, (iocs, notes, now + CACHE_TTL_SECONDS))
         logger.info("GreyNoise cached: feed_type=%s records=%d", feed_type, len(iocs))
         return iocs, notes

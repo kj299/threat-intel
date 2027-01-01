@@ -35,8 +35,8 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..stix_patterns import extract_network_iocs
-from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed, read_json
+from ..vault.base import CredentialProvider, header_credential
+from .base import CappedAsyncClient, FetchResult, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ class AnyRunAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
 
     def _make_client(self, api_key: str) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "Authorization": api_key,
                 "Accept": "application/taxii+json;version=2.1, application/json",
@@ -153,7 +153,7 @@ class AnyRunAdapter:
                 f"Unknown feed_type(s): {unknown}. Valid: {list(FEED_TYPES.keys())}"
             )
 
-        api_key = self._credentials.get("anyrun", "api_key")  # fail fast
+        api_key = header_credential(self._credentials.get("anyrun", "api_key"), "anyrun", "api_key")  # fail fast
 
         t_start = time.monotonic()
         all_iocs: list[dict[str, Any]] = []

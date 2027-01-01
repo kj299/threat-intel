@@ -67,7 +67,7 @@ Claude receives ioc_network[] / vuln records[] + coverage_ledger, cites sources 
 | Feodo Tracker adapter + `feodo_fetch_iocs` (abuse.ch botnet C2 IPs; same key, optional) | ✅ #212 |
 | Pulsedive adapter + `pulsedive_fetch_iocs` (`PULSEDIVE_API_KEY`; one page per fetch — free tier is 50 req/day) | ⚠️ #215 — built, but the first real call returned HTTP 429 on request one of one; Explore may be paid-only |
 | ThreatFox moved to the authenticated JSON `get_iocs` API (shared `Auth-Key` required) after the legacy CSV export began answering HTTP 410 (#241) | ✅ #248 |
-| Executive HTML renderer (`python -m threat_intel_mcp.render`) | ✅ #110 |
+| Executive HTML renderer (`python -P -m threat_intel_mcp.render`) | ✅ #110 |
 | Markdown report renderer (same command, needs the `report` extra) | ✅ |
 | Time ranges in hours, days, weeks and months, with a note when a feed gives less ([below](#time-ranges)) | ✅ #287, #288 |
 | ANY.RUN TAXII/STIX adapter + `anyrun_fetch_iocs` | ✅ Phase 2 (deferred item) |
@@ -108,6 +108,23 @@ pip install -e ".[dev]" -c constraints-dev.txt
 and `coverage`) so local installs, CI, and every version in the 3.11/3.12/3.13
 matrix agree. Omit `-c` if you deliberately want the latest resolvable versions
 — just don't be surprised when a new lint release disagrees with the build.
+
+CI goes one step further and installs by digest. A version is a name, and the
+file behind it is whatever the index serves that day; `requirements-locked.txt`
+holds the SHA-256 of every file of every pinned release, the build tool
+included, and each workflow runs:
+
+```bash
+python -m pip install --require-hashes --no-deps -r requirements-locked.txt
+python -m pip install --no-deps --no-build-isolation -e .
+```
+
+The same two commands work locally on Linux. After changing
+`constraints-dev.txt`, run `python scripts/lock_requirements.py` to rewrite the
+locked file (it asks PyPI for the digests) and read the diff: a digest that
+changes for a version that did not is a replaced file.
+`tests/test_locked_requirements.py` fails when the two files disagree, and on
+any workflow that installs another way.
 Dependabot proposes bumps weekly; regeneration instructions are in the file's
 header.
 
@@ -144,7 +161,7 @@ set -a; . ./.env; set +a
    ```bash
    claude mcp add threat-intel \
      -e ABUSEIPDB_API_KEY=... -e OTX_API_KEY=... -e NVD_API_KEY=... \
-     -- python -m threat_intel_mcp
+     -- python -P -m threat_intel_mcp
    ```
 
 2. **Export, then launch Claude Code from that same shell**, so the server inherits them — the `set -a` line above, followed by `claude`.
@@ -155,7 +172,7 @@ Whichever you choose, **Actions secrets are not one of them**: they exist only i
 
 Keys are optional individually — the server starts with whatever keys are configured and marks unconfigured feeds as `unverified` in the Coverage Ledger. **One `ABUSECH_AUTH_KEY` is read by three adapters** (URLhaus and ThreatFox require it; Feodo Tracker sends it when set — abuse.ch's key also covers MalwareBazaar, which has no adapter here) — available via https://auth.abuse.ch/ (provider usage/subscription terms apply). **Six sources need no key**: the IOC feeds Feodo Tracker and OpenPhish, the CVE feeds CISA KEV and NVD, and the CVE enrichments EPSS and OSV.dev. Only successful fetch evidence establishes `consulted` status. Feodo Tracker sends the abuse.ch key when set; **NVD's key is optional** — it works unauthenticated at a lower rate limit (5 vs. 50 requests / 30 s with a key).
 
-**An API of your own** needs two things in the same environment: `THREAT_INTEL_CUSTOM_FEEDS`, naming your settings file, and its key as `CUSTOM_<ID>_API_KEY`. See [Add your own API](../docs/add-your-own-api.md).
+**An API of your own** needs two things in the same environment: `THREAT_INTEL_CUSTOM_FEEDS`, naming your settings file by its full path (a relative name is refused), and its key as `CUSTOM_<ID>_API_KEY`. See [Add your own API](../docs/add-your-own-api.md).
 
 ### 3. Run the tests
 
@@ -170,7 +187,7 @@ Register the server with Claude Code. The `-e` flags put the keys in the registr
 ```bash
 claude mcp add threat-intel \
   -e ABUSEIPDB_API_KEY=... -e OTX_API_KEY=... -e NVD_API_KEY=... \
-  -- python -m threat_intel_mcp
+  -- python -P -m threat_intel_mcp
 ```
 
 > **Launch it as a module, not by bare command name.** `pip install` puts the
@@ -178,13 +195,21 @@ claude mcp add threat-intel \
 > which is often *not* on `PATH` — notably with Windows Store Python, where it
 > lands under `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_*\
 > LocalCache\local-packages\Python3x\Scripts`. Registration then succeeds while
-> the host reports **`Failed to connect`** (issue #76). `python -m
+> the host reports **`Failed to connect`** (issue #76). `python -P -m
 > threat_intel_mcp` resolves through the interpreter, so it works wherever the
-> package is importable:
+> package is installed:
 >
 > ```bash
-> claude mcp add threat-intel -- python -m threat_intel_mcp
+> claude mcp add threat-intel -- python -P -m threat_intel_mcp
 > ```
+>
+> **Keep the `-P`.** `python -m` alone puts the working directory first on the
+> import path, and the server starts in whatever folder the session was opened
+> in, so a `threat_intel_mcp.py` or a look-alike package folder in a cloned
+> repository would be loaded in place of the installed code, in the process
+> that holds your feed keys. `-P` (Python 3.11+) leaves that folder off the
+> import path. It also means the package must be installed (`pip install`):
+> a source folder alone is no longer enough.
 >
 > If you installed into a virtualenv, point at that interpreter explicitly
 > (`.venv/bin/python`, or `.venv\Scripts\python.exe` on Windows) so the server
@@ -197,7 +222,7 @@ claude mcp add threat-intel \
   "mcpServers": {
     "threat-intel": {
       "command": "python",
-      "args": ["-m", "threat_intel_mcp"],
+      "args": ["-P", "-m", "threat_intel_mcp"],
       "env": {
         "QFEEDS_API_KEY": "your-qfeeds-key",
         "ABUSEIPDB_API_KEY": "your-abuseipdb-key",
@@ -245,7 +270,7 @@ feed_integrations: [
 
 ### Time ranges
 
-Every feed tool takes `time_range`: a number and `m` (minutes), `h`, `d`, `w` or `mo` (30 days), such as `24h`, `3w` or `6mo`. Not every feed can look back:
+Every feed tool takes `time_range`: a number and `m` (minutes), `h`, `d`, `w` or `mo` (30 days), such as `24h`, `3w` or `6mo`. A window of more than 36,500 days is refused as the caller's mistake: the feeds that turn a window into a start date ran off the calendar with a longer one. Not every feed can look back:
 
 | Feed | What it does with the range |
 |---|---|
@@ -315,7 +340,7 @@ key name — the provider reads field `api_key` from the secret at
   "mcpServers": {
     "threat-intel": {
       "command": "python",
-      "args": ["-m", "threat_intel_mcp"],
+      "args": ["-P", "-m", "threat_intel_mcp"],
       "env": {
         "VAULT_ADDR": "https://vault.example.com:8200",
         "VAULT_ROLE_ID": "your-role-id",
@@ -354,12 +379,12 @@ An adapter signals four different failures with different exception classes, and
 
 | Situation | Raise | Tool behaviour | Fan-out behaviour |
 |---|---|---|---|
-| Bad **caller** input (unknown `feed_types`, malformed `time_range`) | `ValueError` | raised again as `CallerError`, whose message the client is shown | non-retryable config error |
+| Bad **caller** input (unknown `feed_types`, malformed `time_range`) | `ValueError`; `parse_time_range` raises `CallerInputError`, a subclass whose message the fan-out repeats in each source's row | raised again as `CallerError`, whose message the client is shown | non-retryable config error |
 | Missing / unreadable **credential** | `CredentialError` / `KeyError` | degrade → `unverified` | non-retryable, breaker untouched |
 | Upstream refuses the **account** (quota spent, plan excludes the endpoint) | `AccountLimitError` (a `RuntimeError` subclass in `base.py`) | degrade → `unverified` | non-retryable; the weekly live check xfails it |
-| **Upstream / transient** (HTTP error, **malformed 200 body**, parse failure) | `httpx` error, `RuntimeError`, … (anything else) | degrade → `unverified` | retryable; backoff + breaker engage |
+| **Upstream / transient** (HTTP error, **malformed 200 body**, parse failure) | `UpstreamError` or a subclass (`UpstreamFormatError`, `UpstreamStatusError`), an `httpx` error, … (anything else) | degrade → `unverified` | retryable; backoff + breaker engage |
 
-**The trap:** a malformed upstream body (a 200 with an unexpected shape) is the *last* row, **not** the first — never raise `ValueError` for it, or the tool re-raises and crashes instead of degrading. Raise `RuntimeError` (or let the underlying `httpx`/parse exception propagate). See `adapters/cisa_kev.py::_parse_catalog` for the reference pattern; `tests/test_server_smoke.py` has a parametrized guard that every single-feed tool degrades — never raises — when its upstream returns a malformed body.
+**The trap:** a malformed upstream body (a 200 with an unexpected shape) is the *last* row, **not** the first — never raise `ValueError` for it, or the tool re-raises and crashes instead of degrading. Raise `UpstreamFormatError`, a `RuntimeError` subclass (or let the underlying `httpx`/parse exception propagate). What the failure says is part of the contract too: the fan-out, the prefetch and the logs describe a failure with `audit.safe_reason`, which repeats the message of an exception class defined in this package and, for anything else, gives the class name alone (an HTTP status error: its status code). So write the message from fixed words, a source name, a count or a status code, never from the response or another library's text. See `adapters/cisa_kev.py::_parse_catalog` for the reference pattern; `tests/test_server_smoke.py` has a parametrized guard that every single-feed tool degrades — never raises — when its upstream returns a malformed body.
 
 ### Worked example: Q-Feeds (a real paid feed already in this repo)
 
@@ -369,7 +394,7 @@ An adapter signals four different failures with different exception classes, and
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult
+from .base import CappedAsyncClient, FetchResult
 
 _API_BASE = "https://api.qfeeds.com/api"                     # 1. real base URL, from the docs
 FEED_TYPES = {"malware_ip": "ip", "malware_domains": "domain"}
@@ -384,7 +409,7 @@ class QFeedsAdapter:
 
     def _make_client(self) -> httpx.AsyncClient:
         api_key = self._credentials.get("qfeeds", "api_key")     # 2. key from the provider only
-        return httpx.AsyncClient(
+        return CappedAsyncClient(                                #    not httpx's own: reads at most 64 MiB of an answer
             auth=("api_token", api_key),                         #    real auth scheme, from the docs
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
             event_hooks=egress_event_hooks("api.qfeeds.com"),    # 3. egress allowlist: one host
@@ -433,10 +458,10 @@ Two of them are there because a live call disproved a belief, which is the best 
 ### Step-by-step
 
 1. **Store the credential** under a new adapter name. Env mode reads `{ADAPTER}_{KEY}` — `credentials.get("recordedfuture", "api_key")` → `RECORDEDFUTURE_API_KEY`. Vault mode reads `secret/data/recordedfuture/api_key` (see [Secret path structure](#secret-path-structure) above; rotation is covered in the playbook below). Nothing else in the codebase needs the raw key.
-2. **Copy the real auth scheme from the vendor docs.** Header (`x-apikey`, `Key`, `X-OTX-API-KEY`), HTTP Basic (`auth=(user, key)`, as Q-Feeds uses), or a `key` **query parameter** (Shodan). If the key rides in the URL, it will otherwise land in httpx's INFO logs — `audit.py` already installs a redaction filter for that case; keep your own logging to endpoint/query-name/exception-*type* only.
-3. **Add the host to the egress allowlist**: `event_hooks=egress_event_hooks("api.vendor.com")`. A compromised or buggy adapter then physically cannot exfiltrate to another host.
-4. **Fail fast on a missing credential** by fetching the key before opening the client, so an unconfigured feed raises `CredentialError`/`KeyError` cleanly (the tool layer turns that into an `unverified` Coverage-Ledger entry, not a crash). See the Error taxonomy table above.
-5. **Return partial failures, raise total ones — with the right exception class.** If some feed types succeed, return them with `partial_failure` populated. If *every* requested feed type fails, `raise` — that lets the fan-out's circuit breaker and backoff retry engage (a swallowed failure disables both). When you `raise` for an upstream problem (including a **malformed response body**), raise `RuntimeError` or let the `httpx`/parse exception propagate — **never `ValueError`**, which the tool reserves for caller errors and shows to the client as their own mistake instead of degrading. Read a body with `read_json(resp, name)`, never `resp.json()`: that raises a `ValueError` of its own on a page that is not JSON.
+2. **Copy the real auth scheme from the vendor docs.** Header (`x-apikey`, `Key`, `X-OTX-API-KEY`), HTTP Basic (`auth=(user, key)`, as Q-Feeds uses), or a `key` **query parameter** (Shodan). If the key rides in the URL, it will otherwise land in httpx's INFO logs — `audit.py` already installs a redaction filter for that case; keep your own logging to endpoint/query-name/exception-*type* only. Make the request with `get_hiding_address` and test its status with `check_status` (both in `adapters/base.py`, as `shodan.py` and `pulsedive.py` do): an `httpx` error keeps the whole address and `raise_for_status()` writes it into its message, so neither may leave the adapter.
+3. **Add the host to the egress allowlist**: `event_hooks=egress_event_hooks("api.vendor.com")`. A host name allows that host over https on port 443 and nothing else; an API that listens on another port is passed as a `(host, port)` pair. A compromised or buggy adapter then physically cannot exfiltrate to another host, and a feed that names its own next page cannot have the request, key and all, sent over plain http.
+4. **Fail fast on a missing credential** by fetching the key before opening the client (and passing it through `header_credential` from `vault/base.py` when it goes in a header: that refuses a key a header cannot carry as a `CredentialError`, where the HTTP library would raise a `ValueError` and the tool would blame the caller), so an unconfigured feed raises `CredentialError`/`KeyError` cleanly (the tool layer turns that into an `unverified` Coverage-Ledger entry, not a crash). See the Error taxonomy table above.
+5. **Return partial failures, raise total ones — with the right exception class.** If some feed types succeed, return them with `partial_failure` populated. If *every* requested feed type fails, `raise` — that lets the fan-out's circuit breaker and backoff retry engage (a swallowed failure disables both). When you `raise` for an upstream problem (including a **malformed response body**), raise `UpstreamError` or a subclass (`UpstreamFormatError` for a body that cannot be read), with a message written from fixed words, or let the `httpx`/parse exception propagate — **never `ValueError`**, which the tool reserves for caller errors and shows to the client as their own mistake instead of degrading. Read a body with `read_json(resp, name)`, never `resp.json()`: that raises a `ValueError` of its own on a page that is not JSON.
 6. **Set honest confidence and `action`.** Map the vendor's own score/verdict to `High`/`Medium`/`Low`; use `action: block` only for high-confidence blocklists, `action: alert` for heuristic/crawler detections (as `shodan.py` does). Never invent a confidence the source doesn't support (R3).
 7. **Normalize to `ioc_network`** with at least `type`, `value`, `confidence`, `source`. Parse IPs with `ipaddress` (rejects malformed octets), and normalise any naive timestamps to RFC 3339 so runtime date-time validation passes (see `shodan.py::_normalize_timestamp`). Return `None` to skip a record rather than emitting a half-populated one.
 8. **Register it.** Add a `{name}_fetch_iocs` tool in `server.py` (copy an existing one — they're identical except for names/tiers), append a `FeedSource(..., CircuitBreaker("Name"), _CONFIG_ERRORS)` to `_FEED_SOURCES` so `fetch_all_iocs` picks it up, and add a `list_available_feeds` entry, and add the feed to `feed_status.json` under the same name (`feed_status.annotate_discovery` looks every listed feed up there and raises `KeyError` otherwise). An adapter is a source too: it needs a source-matrix entry at its tier in the same PR.
@@ -448,7 +473,7 @@ Two of them are there because a live call disproved a belief, which is the best 
    repository secret) and keep the recording under the 4 MB ceiling `tests/test_vcr_harness.py`
    enforces. A feed whose key is not configured cannot be recorded (#169) — that is a known gap, not
    an exemption.
-10. **Test with `pytest-httpx`** — no live calls in CI. Mock the documented response, assert normalization, pagination stop, cache reuse, the total-failure `raise`, and (if the key is in the URL) that it never appears in `caplog`. See `tests/test_shodan.py` for the full set. Your new single-feed tool is covered by the parametrized malformed-body guard in `tests/test_server_smoke.py` once you add it to that file's tool lists, which its registration test forces you to do — that guard is what catches the "raised `ValueError` on a bad body" mistake. If your request carries `time_range`, read it with `parse_time_range` from `adapters/base.py` (`m`, `h`, `d`, `w`, and `mo` as 30 days; anything else is a `ValueError`) and put it in the cache key. When the vendor will not look back that far, or the page limit stops the fetch early, say so in `partial_failure` (`capped_note` words the second). `tests/test_window_cache.py` holds every registered feed that sends a window to the first two.
+10. **Test with `pytest-httpx`** — no live calls in CI. Mock the documented response, assert normalization, pagination stop, cache reuse, the total-failure `raise`, and (if the key is in the URL) that it never appears in `caplog`. See `tests/test_shodan.py` for the full set. Your new single-feed tool is covered by the parametrized malformed-body guard in `tests/test_server_smoke.py` once you add it to that file's tool lists, which its registration test forces you to do — that guard is what catches the "raised `ValueError` on a bad body" mistake. If your request carries `time_range`, read it with `parse_time_range` from `adapters/base.py` (`m`, `h`, `d`, `w`, and `mo` as 30 days; anything else is a `ValueError`) and put it in the cache key. Store the entry with `remember` (`adapters/base.py`): a cache keyed by what the caller asked for gained an entry for every new question and never lost one, and `remember` bounds it. When the vendor will not look back that far, or the page limit stops the fetch early, say so in `partial_failure` (`capped_note` words the second). `tests/test_window_cache.py` holds every registered feed that sends a window to the first two.
 
 ### API contract for each paid subscription source
 
@@ -496,10 +521,11 @@ paths and a worked GraphQL example.
 
 ## Security notes
 
-- `EnvCredentialProvider` reads API keys from the environment — env vars are visible in process listings and container inspection, so use `VaultCredentialProvider` for a long-running deployment. The report path's `prefetch` job uses the env provider on purpose: keys come from GitHub secrets into a short-lived job running a fixed script, not an agent.
+- `EnvCredentialProvider` reads API keys from the environment — env vars are visible in process listings and container inspection, so use `VaultCredentialProvider` for a long-running deployment. The report path's `prefetch` job uses the env provider on purpose: keys come from GitHub secrets into a short-lived job running a fixed script, not an agent. Both providers hand out a value without the white space around it, and refuse one that still holds a line break (PEM material, a value with a `-----BEGIN` marker, keeps its own), a control character other than a tab, or an invisible formatting character; the error names the variable or the Vault path and never the value.
 - API keys are passed as HTTP headers (HTTP Basic for Q-Feeds, Intel 471 and Censys; a `key` query parameter for Shodan and Pulsedive; for an API you add, whatever its settings say). They never appear in logs — `audit.py` removes the values of an operator's own keys wherever they stand, redacts auth headers and credential-bearing query strings, and installs a redaction filter on the `httpx`/`httpcore` loggers so the client library's own request logging can't leak a query-string key either.
-- **Schema validation + sanitization.** Upstream responses are sanitized (`sanitize.py`), then schema-validated: control, zero-width, and bidirectional-override characters are stripped from feed-controlled free-text fields, lengths are capped, and any indicator whose value cleans to empty is dropped. This is the runtime counterpart to the skill's R6 rule ("source content is data, not instructions") — malformed or payload-bearing feed data is neutralised before it reaches Claude. All paths (single-feed tools, fan-out, protocol adapters) run the same `normalize.finalize_iocs` = sanitize → validate → dedup pipeline.
-- **Egress allowlist.** Each adapter's HTTP client (`netpolicy.py`) blocks any outbound request to a host outside its host allowlist (one host per adapter; an API you add gets its own host, plus its token host if it signs in with OAuth 2; and two adapters also allow `raw.githubusercontent.com`: OpenPhish, whose feed URL redirects to its GitHub mirror, and CISA KEV, which falls back to the official `cisagov/kev-data` mirror when cisa.gov is unavailable) before the request leaves the process — a compromised adapter cannot exfiltrate to an attacker-controlled host. A network/proxy-level allowlist is still recommended in production as defence in depth.
+- **What a failure may say.** The reason given for a failure, in a tool result, a log line or the prefetch artifact, comes from `audit.safe_reason`: the message of an exception class defined in this package, with `redact_url` applied, and for any other exception the class name alone (an HTTP status error: its status code). The text of an exception is written by whoever raised it: the HTTP library quotes a header value it refuses, which is the key, and a status error carries the whole address.
+- **Schema validation + sanitization.** Upstream responses are sanitized (`sanitize.py`), then schema-validated: control, format (zero-width, bidirectional, tag), private-use and other hidden characters are removed from feed-controlled free-text fields, by Unicode category where one covers them and by code point where none does, lengths are capped, and any indicator whose value cleans to empty is dropped. This is the runtime counterpart to the skill's R6 rule ("source content is data, not instructions") — malformed or payload-bearing feed data is neutralised before it reaches Claude. All paths (single-feed tools, fan-out, protocol adapters) run the same `normalize.finalize_iocs` = sanitize → validate → dedup pipeline.
+- **Egress allowlist.** Each adapter's HTTP client (`netpolicy.py`) blocks any outbound request that is not https, on port 443, to a host on its allowlist (one host per adapter; an API you add gets its own host, on the port its address names, plus its token host if it signs in with OAuth 2; and two adapters also allow `raw.githubusercontent.com`: OpenPhish, whose feed URL redirects to its GitHub mirror, and CISA KEV, which falls back to the official `cisagov/kev-data` mirror when cisa.gov is unavailable) before the request leaves the process — a compromised adapter cannot exfiltrate to an attacker-controlled host. A network/proxy-level allowlist is still recommended in production as defence in depth.
 
 ### Secrets rotation playbook
 
@@ -517,7 +543,7 @@ The server fetches credentials lazily per client, so Vault rotations are picked 
 ```
 src/threat_intel_mcp/
 ├── server.py              MCP entrypoint; tool registration (24 tools)
-├── __main__.py            python -m threat_intel_mcp (the documented launch form)
+├── __main__.py            python -P -m threat_intel_mcp (the documented launch form)
 ├── vault/
 │   ├── base.py            CredentialProvider protocol + error types
 │   ├── env.py             EnvCredentialProvider (env vars; dev only)
@@ -530,11 +556,11 @@ src/threat_intel_mcp/
 ├── render/
 │   ├── executive.py       enterprise_executive output -> self-contained HTML
 │   ├── report.py          markdown report -> self-contained HTML (needs the `report` extra)
-│   └── __main__.py        python -m threat_intel_mcp.render
+│   └── __main__.py        python -P -m threat_intel_mcp.render
 ├── custom/                The operator's own APIs, from a settings file (docs/add-your-own-api.md)
 │   ├── config.py          Reads and checks the file; what a file can and cannot do
 │   ├── adapter.py         Calls the API: sign-in, paging, field mapping, lookups
-│   ├── __main__.py        python -m threat_intel_mcp.custom example | check | try
+│   ├── __main__.py        python -P -m threat_intel_mcp.custom example | check | try
 │   ├── custom_feeds.schema.json   The settings file's schema
 │   └── custom_feeds.example.json  One feed of each kind to start from
 ├── adapters/
@@ -576,7 +602,10 @@ scripts/
 ├── prefetch_threatfox.py  Bounded credential-isolated ThreatFox-only producer
 ├── prefetch_feeds.py      The report path's fixed fetcher — holds every credential,
 │                          runs the fan-outs, calls the three enrichments
+├── digest_feeds.py        Counts what feed-data.json holds (per source, dates, tags, corroboration)
+│                          for the report agent, which has no shell; counts and chooses nothing
 ├── prefetch_daily_feeds.py  Bounded daily collection-only wrapper
+├── lock_requirements.py   Rewrites requirements-locked.txt from constraints-dev.txt; run by hand
 └── record_cassettes.py    Records real feed responses for offline replay (#105)
 tests/
 ├── test_qfeeds.py         Q-Feeds adapter tests (pytest-httpx, no live calls)
@@ -620,7 +649,14 @@ tests/
 ├── test_live_feeds.py     Live endpoint checks (pytest -m live; deselected by default)
 ├── test_misp_zmq.py       MISP ZeroMQ subscriber tests
 ├── test_executive_render.py  Executive HTML renderer tests
-├── test_entrypoint.py     python -m threat_intel_mcp entry-point tests
+├── test_entrypoint.py     Entry-point tests (the __main__ module); a module planted in the folder
+│                          a launch starts in is not what runs; no document shows a launch without -P
+├── test_credential_hygiene.py  A key with stray white space or a line break reaches no result, log or artifact
+├── test_upstream_text.py  Text a feed sends never becomes an error message or a note
+├── test_enrichment_bounds.py  EPSS, OSV and VirusTotal output is cleaned and bounded; identifiers are checked
+├── test_resource_bounds.py  Response size, merge cost, caches, paging and tool deadlines are bounded
+├── test_locked_requirements.py  requirements-locked.txt matches constraints-dev.txt; every workflow installs by digest
+├── test_digest_feeds.py   The digest's counts are exact, and a tally that is cut short says so
 ├── test_audit.py          Audit logging + secret redaction tests
 ├── test_sanitize.py       Feed-data sanitization tests
 ├── test_netpolicy.py      Egress allowlist tests (incl. mock-transport e2e)
@@ -639,7 +675,7 @@ tests/
 
 This package provides the **runtime and live data**. [`kj299/threat-intel`](https://github.com/kj299/threat-intel) provides the **prompt and schema**. The AI assistant uses both together: the skill structures the report; this server supplies current IOCs from subscribed feeds.
 
-Schema contract: `ioc_network` objects from this server validate against the definition in [`skills/cyber-threat-intel/schemas/output.schema.json`](https://github.com/kj299/threat-intel/blob/main/skills/cyber-threat-intel/schemas/output.schema.json); some carry extra keys (`source_evidence`, `port`).
+Schema contract: `ioc_network` objects from this server validate against the definition in [`skills/cyber-threat-intel/schemas/output.schema.json`](https://github.com/kj299/threat-intel/blob/main/skills/cyber-threat-intel/schemas/output.schema.json); some carry extra keys (`source_evidence`, `port`, and `source_evidence_omitted` when a merged record's evidence stopped at its limit; a merged CVE record carries `cwes_omitted` and `references_omitted` the same way).
 
 ## Rendering a markdown report
 
@@ -647,12 +683,12 @@ The skill and the weekly workflow emit a markdown report. To view it as one
 self-contained HTML page (needs `pip install -e ".[report]"`, run in `mcp/`):
 
 ```bash
-python -m threat_intel_mcp.render 2026-10-28-threat-intel.md -o report.html
+python -P -m threat_intel_mcp.render 2026-10-28-threat-intel.md -o report.html
 ```
 
 The report text derives from untrusted feeds, so the renderer treats it as
 data: raw HTML is escaped, images are dropped, only `http(s)`, `mailto` and
-in-page links survive (each shows its real destination host), and a CSP forbids
+in-page links survive (each shows its real destination host; a web address with no host is not written as a link), and a CSP forbids
 scripts and network access. `--format auto` picks the renderer by suffix
 (`.md` here, `.json` below).
 
@@ -663,11 +699,11 @@ The skill emits markdown plus structured `risk_dashboard` / `financial_impact` /
 the `enterprise_executive` persona advertises (issue #110):
 
 ```bash
-python -m threat_intel_mcp.render report.json -o overview.html
+python -P -m threat_intel_mcp.render report.json -o overview.html
 ```
 
 One self-contained landscape page — no external stylesheet, script, font or
-image, so it survives being emailed and opened offline.
+image, so it survives being emailed and opened offline. It carries the same Content-Security-Policy as the report page (nothing from the network, inline styles only) and sends no referrer: every value is escaped on its way in, and the policy is what still holds if one ever is not.
 
 **This is not an MCP tool, deliberately.** The server's tool surface is the
 *feed* contract: every tool there is mirrored in both skill files and asserted
@@ -733,6 +769,8 @@ baking that in would be a guess about someone else's deployment.
 are missed. A background subscriber draining into a buffer would capture
 everything at the cost of this server's first long-lived task; that is a
 deliberate follow-up, not an oversight.
+
+**Bounded intake.** The channel has no authentication, so whoever is at the other end is the feed, and each limit in `misp_zmq.py` is a limit on what that end can make this process hold: the socket refuses a frame over `MAX_FRAME_BYTES` and holds at most `MAX_QUEUED_FRAMES` for the reader, and a window keeps at most `MAX_RECORDS` records or `MAX_HELD_BYTES` of them. A window that stops at a limit, or whose connection the socket closed and did not reopen, says so in `partial_failure`. An attribute whose value is too long yields no indicator: a clipped value is another indicator (R3).
 
 ## Daily ThreatFox producer
 

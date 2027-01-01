@@ -1,8 +1,8 @@
 """Set up and try your own APIs from a terminal.
 
-    python -m threat_intel_mcp.custom example            print a file to start from
-    python -m threat_intel_mcp.custom check [FILE]       check a file; calls nothing
-    python -m threat_intel_mcp.custom try ID [--file F]  call one API and show the result
+    python -P -m threat_intel_mcp.custom example            print a file to start from
+    python -P -m threat_intel_mcp.custom check [FILE]       check a file; calls nothing
+    python -P -m threat_intel_mcp.custom try ID [--file F]  call one API and show the result
 
 ``check`` and ``try`` read ``THREAT_INTEL_CUSTOM_FEEDS`` when no file is given. No
 command prints a key.
@@ -76,7 +76,7 @@ async def _try(feeds: CustomFeeds, feed: str, time_range: str, indicators: list[
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m threat_intel_mcp.custom", description="Set up and try your own APIs."
+        prog="python -P -m threat_intel_mcp.custom", description="Set up and try your own APIs."
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("example", help="print a settings file to start from")

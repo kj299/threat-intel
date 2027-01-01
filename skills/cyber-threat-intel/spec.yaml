@@ -143,7 +143,7 @@ persona_profiles:
       detail_level: executive_summary
       # The skill emits markdown plus the structured risk_dashboard /
       # financial_impact / investment_recommendations data. The dashboard itself
-      # is rendered from that JSON by `python -m threat_intel_mcp.render`
+      # is rendered from that JSON by `python -P -m threat_intel_mcp.render`
       # (issue #110) — see references/personas.md, "Rendering the visual
       # dashboard".
       format: visual_dashboard
@@ -318,7 +318,7 @@ user_inputs:
         "attached" places the rendered dashboard at the head of the technical
         report. "separate" writes it as a companion artifact
         (report-output/<date>-threat-intel-executive.html) via
-        python -m threat_intel_mcp.render.
+        python -P -m threat_intel_mcp.render.
 
         This is additive rather than a widening of output_format, which names
         the primary deliverable and which everything downstream depends on.

@@ -57,6 +57,7 @@ politeness should get it anyway.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -65,7 +66,7 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from .base import guard_parsed, read_json
+from .base import CappedAsyncClient, UpstreamFormatError, guard_parsed, read_json, remember
 
 logger = logging.getLogger(__name__)
 
@@ -101,14 +102,20 @@ def _as_float(raw: Any) -> float | None:
     """
     if isinstance(raw, bool):
         return None
+    value: float | None = None
     if isinstance(raw, (int, float)):
-        return float(raw)
-    if isinstance(raw, str):
         try:
-            return float(raw.strip())
+            value = float(raw)
+        except OverflowError:  # a whole number too large to be a float
+            return None
+    elif isinstance(raw, str) and len(raw) <= 32:
+        try:
+            value = float(raw.strip())
         except ValueError:
             return None
-    return None
+    # A probability, and a percentile, lie between 0 and 1. ``float`` also reads
+    # "nan" and "inf", which are neither and cannot be written as JSON.
+    return value if value is not None and 0.0 <= value <= 1.0 else None
 
 
 def _priority(epss: float) -> str:
@@ -151,10 +158,14 @@ def _normalize_entry(entry: Any) -> dict[str, Any] | None:
         record["percentile"] = percentile
 
     scored_on = entry.get("date")
-    if isinstance(scored_on, str) and scored_on.strip():
+    if isinstance(scored_on, str) and _DATE_RE.fullmatch(scored_on.strip()):
         record["scored_on"] = scored_on.strip()
 
     return record
+
+
+# EPSS dates a score by day. Anything else in that field is not a date.
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 class EPSSAdapter:
@@ -173,7 +184,7 @@ class EPSSAdapter:
         self._cache: dict[tuple[str, str], tuple[dict[str, Any], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
                 "Accept": "application/json",
@@ -285,13 +296,13 @@ class EPSSAdapter:
         body = read_json(resp, "EPSS")
 
         if not isinstance(body, dict):
-            raise RuntimeError("EPSS response was not a JSON object")
+            raise UpstreamFormatError("EPSS response was not a JSON object")
 
         entries = body.get("data") or []
         if not isinstance(entries, list):
-            raise RuntimeError("EPSS 'data' was not an array")
+            raise UpstreamFormatError("EPSS 'data' was not an array")
 
-        records = [
+        understood = [
             normalized
             for entry in entries
             if (normalized := _normalize_entry(entry)) is not None
@@ -305,12 +316,25 @@ class EPSSAdapter:
             envelope_found="data" in body,
             envelope_desc="a 'data' array",
             items_seen=len(entries),
-            items_understood=len(records),
+            items_understood=len(understood),
         )
+
+        # Only the CVEs that were asked about, each under the id it was asked
+        # by. EPSS answers in capitals whatever the spelling of the question,
+        # and a score for a CVE nobody named has no place in the answer: it was
+        # read and understood (so it counts above), and it is not retained. The
+        # `cve` of a record is therefore always the caller's own text.
+        asked = {cve.upper(): cve for cve in chunk}
+        records = []
+        for record in understood:
+            wanted = asked.pop(record["cve"].upper(), None) if len(record["cve"]) <= 64 else None
+            if wanted is not None:
+                records.append({**record, "cve": wanted})
 
         expiry = time.monotonic() + CACHE_TTL_SECONDS
         scope = date or "latest"
         for record in records:
-            self._cache[(scope, record["cve"])] = (record, expiry)
+            # One call may score 2,000, so room for ten calls' worth.
+            remember(self._cache, (scope, record["cve"]), (record, expiry), MAX_CVES_PER_CALL * 10)
 
         return records

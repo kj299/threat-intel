@@ -62,11 +62,23 @@ jobs:
   check:
     name: Live feed check
     runs-on: ubuntu-latest
+    # A job with no limit runs for six hours, and this one holds every feed key
+    # while it runs. The suite makes a few requests to each feed. How long that
+    # takes on a runner was not measured when this was written: 30 is a guess
+    # that leaves room for NVD's unauthenticated rate limit and a slow feed or
+    # two. Lower it once a few runs show the real figure.
+    timeout-minutes: 30
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      # The alarm issue is found by this label and by nothing else. A title can
+      # be typed by anyone who can open an issue; a label can be set only by
+      # someone with triage rights on the repository. See the issue steps.
+      ALARM_LABEL: live-feed-alarm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Nothing here pushes or fetches again, and the token can write
+          # issues: keep it out of .git/config while the tests run.
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -74,7 +86,9 @@ jobs:
 
       - name: Install threat-intel-mcp (pinned)
         working-directory: mcp
-        run: pip install -e ".[dev]" -c constraints-dev.txt
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements-locked.txt
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Run live feed checks
         id: live
@@ -110,22 +124,53 @@ jobs:
         id: summary
         working-directory: mcp
         run: |
+          # What leaves this job -- the run summary here, the issue below -- is
+          # a test's id, its verdict and, for a failure, the exception's TYPE.
+          # Never its message. httpx writes the request URL into an HTTP error,
+          # and Shodan and Pulsedive carry their key in that URL (`?key=`); it
+          # writes a header's value into "Illegal header value", and a key saved
+          # with a trailing newline is such a value. pytest prints the message
+          # on the FAILED line, and this step used to copy that line into a
+          # public issue. The run log masks a secret's exact text; an issue body
+          # and a comment are sent as they are.
+          #
+          # Both seds keep only what matches a fixed shape, so a line this step
+          # does not understand loses its tail, not the rule. The id is path,
+          # `::` parts and a bracketed parameter; the type is a dotted name
+          # followed by `:` or a space (pytest writes `assert ...` with none).
+          id='[A-Za-z0-9_./:-]+(\[[A-Za-z0-9_.-]+\])?'
+          grep -E '^(FAILED|ERROR) ' live-check.log \
+            | sed -E -e "s/^((FAILED|ERROR) ${id}) - ([A-Za-z_][A-Za-z0-9_.]{0,79})(:.*|[[:space:]].*)?\$/\1 - \4/" -e t \
+                     -e "s/^((FAILED|ERROR) ${id}).*\$/\1/" -e t -e 's/^(FAILED|ERROR) .*$/\1 (test id withheld: not in the expected form)/' \
+            | head -20 > failures.txt || true
+          # One line per test as `pytest -v` prints it, cut after the verdict: a
+          # skip or an xfail carries its reason in brackets, which is message text.
+          grep -E "^${id} (PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)( |\$)" live-check.log \
+            | sed -E "s/^(${id}) (PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS).*\$/\1 \3/" \
+            | tail -60 > verdicts.txt || true
+          # The closing line: counts and a duration, nothing else.
+          grep -E '^=+ [0-9a-z, ]+ in [0-9.]+s( \([0-9:]+\))? =+$' live-check.log | tail -1 > totals.txt || true
           {
             echo "## Live feed check"
             echo
             echo '```'
-            grep -E '(PASSED|FAILED|ERROR|passed|failed)' live-check.log | tail -25 || true
+            cat verdicts.txt
+            cat failures.txt
+            cat totals.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          # Keep the failure detail small enough for an issue body.
-          grep -E '^(FAILED|ERROR)' live-check.log | head -20 > failures.txt || true
           echo "count=$(wc -l < failures.txt)" >> "$GITHUB_OUTPUT"
 
       - name: Open or bump the alarm issue
         if: steps.live.outcome == 'failure'
         working-directory: mcp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # failures.txt holds test ids and exception types only; see Summarise.
           detail=$(cat failures.txt)
           title="Live feed check failing"
           body="The scheduled live check against the real feed endpoints failed on $(date -u +%F).
@@ -134,7 +179,10 @@ jobs:
           ${detail}
           \`\`\`
 
-          [Full log](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          Each line is a test and the type of error it ended with. The error's
+          message is not copied here, because it can hold the request URL or a
+          header value and with them a key; it is in the [full log](${RUN_URL}),
+          where secrets are masked.
 
           This checks every feed against its real endpoint — the six that run
           unconditionally (CISA KEV, NVD, OpenPhish, EPSS, OSV, Feodo
@@ -145,31 +193,48 @@ jobs:
           mock-only and will stay green regardless, which is why this alarm exists
           (#78).
 
-          Close it when the feeds pass again.
+          The workflow closes it when the feeds pass again. It finds this issue by the
+          \`${ALARM_LABEL}\` label, so keep the label on it.
 
           _Opened automatically by the live-feed-check workflow._"
 
-          # Title-based dedupe: bump the existing alarm rather than stacking new ones.
-          existing=$(gh issue list --state open --search "Live feed check failing in:title" --json number --jq '.[0].number' || true)
-          if [ -n "${existing:-}" ] && [ "${existing}" != "null" ]; then
+          # The alarm is the open issue that carries the label AND was opened by
+          # this workflow's own account. It used to be the first open issue with
+          # these words in its title, and anyone can open an issue with that
+          # title: the workflow then posted its failures there, and on recovery
+          # closed whichever issue matched. A label cannot be set by an outside
+          # account, and the author is checked as well, so that an outsider's
+          # issue is left alone even if someone labels it by mistake.
+          gh label create "$ALARM_LABEL" --force --color B60205 \
+            --description "Alarm opened by the live-feed-check workflow, which finds it by this label"
+          existing=$(gh api "repos/${GH_REPO}/issues?state=open&labels=${ALARM_LABEL}&per_page=100" \
+            --jq 'map(select(.pull_request == null and .user.type == "Bot" and .user.login == "github-actions[bot]")) | (.[0].number // empty)' || true)
+          if [[ "${existing:-}" =~ ^[0-9]+$ ]]; then
             # The current failure list, every time: a new feed breaking next to a
             # standing failure must not read like the same old alarm.
             gh issue comment "$existing" --body "$(printf 'Still failing as of %s. [Run](%s)\n\n```\n%s\n```' \
-              "$(date -u +%F)" \
-              "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-              "$detail")"
+              "$(date -u +%F)" "$RUN_URL" "$detail")"
           else
-            gh issue create --title "$title" --body "$body"
+            gh issue create --title "$title" --label "$ALARM_LABEL" --body "$body"
           fi
 
       - name: Close the alarm if the feeds recovered
         if: steps.live.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          existing=$(gh issue list --state open --search "Live feed check failing in:title" --json number --jq '.[0].number' || true)
-          if [ -n "${existing:-}" ] && [ "${existing}" != "null" ]; then
-            gh issue close "$existing" --comment "Live feeds passing again as of $(date -u +%F); closing automatically."
-          fi
+          # Only this workflow's own alarms: the label and the author, as above.
+          # An issue somebody else opened is never closed from here, whatever
+          # its title says.
+          alarms=$(gh api "repos/${GH_REPO}/issues?state=open&labels=${ALARM_LABEL}&per_page=100" \
+            --jq 'map(select(.pull_request == null and .user.type == "Bot" and .user.login == "github-actions[bot]")) | .[].number' || true)
+          for number in $alarms; do
+            if [[ "$number" =~ ^[0-9]+$ ]]; then
+              gh issue close "$number" --comment "Live feeds passing again as of $(date -u +%F); closing automatically."
+            fi
+          done
 
       - name: Fail the run if the live checks failed
         if: steps.live.outcome == 'failure'

@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import logging
 
-import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
 from threat_intel_mcp.adapters import shodan as shodan_mod
+from threat_intel_mcp.adapters.base import UpstreamStatusError
 from threat_intel_mcp.adapters.shodan import (
     ShodanAdapter,
     _normalize_match,
@@ -154,8 +154,12 @@ class TestFetch:
         httpx_mock.add_response(
             url=_SEARCH_URL, match_params=_params(), status_code=503
         )
-        with pytest.raises(httpx.HTTPStatusError):
+        # A status-only error of this package: httpx's own would carry the
+        # address, and the key rides in it.
+        with pytest.raises(UpstreamStatusError) as excinfo:
             await adapter.fetch()
+        assert excinfo.value.status_code == 503
+        assert _API_KEY not in str(excinfo.value)
 
     @pytest.mark.asyncio
     async def test_cache_avoids_second_request(self, adapter, httpx_mock: HTTPXMock):
@@ -213,10 +217,11 @@ class TestFetch:
             url=_SEARCH_URL, match_params=_params(), status_code=500
         )
         with caplog.at_level(logging.DEBUG):
-            with pytest.raises(httpx.HTTPStatusError):
+            with pytest.raises(UpstreamStatusError) as excinfo:
                 await failing.fetch()
 
         assert _API_KEY not in caplog.text
+        assert _API_KEY not in str(excinfo.value)
 
     @pytest.mark.asyncio
     async def test_retrieved_at_is_iso8601(self, adapter, httpx_mock: HTTPXMock):

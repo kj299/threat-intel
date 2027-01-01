@@ -44,6 +44,7 @@ import sys
 
 # The server's own source lists, imported rather than restated: a feed added to
 # the tool surface is then prefetched automatically, and the two cannot drift.
+from threat_intel_mcp.audit import safe_reason
 from threat_intel_mcp.fanout import fan_out
 from threat_intel_mcp.adapters.epss import EPSSAdapter
 from threat_intel_mcp.adapters.osv import OSVAdapter
@@ -81,10 +82,13 @@ def assert_no_credentials(payload: str) -> None:
     Short values are skipped: a two-character secret would match everywhere and
     make the check useless noise rather than a guard.
     """
+    # Each value is looked for as it stands and without the white space around
+    # it. A key saved with a line break after it is used without the line break,
+    # and that is the spelling an error message or a response would carry.
     leaked = sorted(
         name
         for name, value in _credential_values().items()
-        if len(value) >= 8 and value in payload
+        if any(len(form) >= 8 and form in payload for form in {value, value.strip()})
     )
     if leaked:
         raise SystemExit(
@@ -133,14 +137,15 @@ async def _score_with_epss(vulns: dict) -> dict | None:
     try:
         return {**await EPSSAdapter().enrich(ids), **sample}
     except Exception as exc:  # noqa: BLE001 - an unranked report still ships
-        print(f"EPSS enrichment degraded: {type(exc).__name__}: {exc}", file=sys.stderr)
+        reason = safe_reason(exc)
+        print(f"EPSS enrichment degraded: {reason}", file=sys.stderr)
         return {
             "enrichments": [],
             "source": "EPSS",
             "record_count": 0,
             "scored": [],
             "not_scored": [],
-            "error": f"{type(exc).__name__}: {exc}",
+            "error": reason,
             **sample,
         }
 
@@ -165,7 +170,7 @@ async def _enrich_with_osv(epss: dict | None) -> dict | None:
     try:
         return {**await OSVAdapter().enrich(ids), **sample}
     except Exception as exc:  # noqa: BLE001 - the CVEs still ship without packages
-        reason = f"{type(exc).__name__}: {exc}"
+        reason = safe_reason(exc)
         print(f"OSV enrichment degraded: {reason}", file=sys.stderr)
         return {"enrichments": [], "source": "OSV", "record_count": 0,
                 "found": [], "not_found": [], "failed": ids, "error": reason, **sample}
@@ -268,11 +273,11 @@ async def _enrich_with_virustotal(iocs: dict, limit: int) -> dict | None:
         try:
             result = await adapter.enrich(values, indicator_type=kind)
         except Exception as exc:  # noqa: BLE001 - an unenriched report still ships
-            print(
-                f"VirusTotal {kind} enrichment degraded: {type(exc).__name__}: {exc}",
-                file=sys.stderr,
-            )
-            errors.append(f"{kind}: {type(exc).__name__}")
+            # The reason and never the exception's own text: a library quotes
+            # the header value it refused, which is the key.
+            reason = safe_reason(exc)
+            print(f"VirusTotal {kind} enrichment degraded: {reason}", file=sys.stderr)
+            errors.append(f"{kind}: {reason}")
             continue
         enrichments.extend(result.get("enrichments", []))
         looked_up.extend(result.get("looked_up", []))
@@ -321,11 +326,24 @@ async def collect(time_range: str, virustotal_limit: int = _DEFAULT_VT_LIMIT) ->
     return payload
 
 
+def _one_line(value: object, limit: int = 400) -> str:
+    """``value`` as text that stays on the line it is printed on.
+
+    The summary goes to the workflow log, and the log reads a line that starts
+    with ``::`` as a command to the runner. A reason or a coverage note can hold
+    a feed's own text, so every break, control and invisible character becomes a
+    space before it is printed, and the text is clipped.
+    """
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in str(value)[: limit * 4]).split())
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
 def summarise(payload: dict) -> str:
     """A human-readable line per feed, for the workflow log.
 
     Printed so a run's log answers "which keys actually worked" without opening
-    the artifact -- the question issue #169 exists to settle.
+    the artifact -- the question issue #169 exists to settle. Everything that
+    did not come from this script goes through ``_one_line``.
     """
     lines = []
     for section in ("iocs", "vulns"):
@@ -336,20 +354,22 @@ def summarise(payload: dict) -> str:
             f"{len(block['sources_degraded'])} degraded"
         )
         for degraded in block["sources_degraded"]:
-            lines.append(f"  degraded: {degraded['source']} — {degraded.get('error', '?')}")
+            lines.append(
+                f"  degraded: {_one_line(degraded['source'])} — {_one_line(degraded.get('error', '?'))}"
+            )
     virustotal = payload.get("ioc_enrichment", {}).get("virustotal")
     if virustotal is not None:
         if virustotal.get("error"):
-            lines.append(f"virustotal: degraded — {virustotal['error']}")
+            lines.append(f"virustotal: degraded — {_one_line(virustotal['error'])}")
         lines.append(
             f"virustotal: {virustotal['record_count']} of "
             f"{virustotal['selected_from']} eligible indicators enriched "
-            f"({virustotal['selection']})"
+            f"({_one_line(virustotal['selection'])})"
         )
     osv = payload.get("cve_enrichment", {}).get("osv")
     if osv is not None:
         if osv.get("error"):
-            lines.append(f"osv: degraded — {osv['error']}")
+            lines.append(f"osv: degraded — {_one_line(osv['error'])}")
         else:
             lines.append(
                 f"osv: {len(osv.get('found', []))} of {osv['selected_from']} scored CVEs "
@@ -358,7 +378,7 @@ def summarise(payload: dict) -> str:
     epss = payload.get("cve_enrichment", {}).get("epss")
     if epss is not None:
         if epss.get("error"):
-            lines.append(f"epss: degraded — {epss['error']}")
+            lines.append(f"epss: degraded — {_one_line(epss['error'])}")
         else:
             lines.append(
                 f"epss: {epss['record_count']} of "

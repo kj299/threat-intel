@@ -38,13 +38,13 @@ untrusted feed content.
 
 > **`reports/` is frozen at 11 (2026-09-03).** It is the eval corpus that
 > `evals/run.py --corpus` checks on every PR, not an archive of runs, and CI
-> pins the count. A run writes to gitignored `report-output/` and the summary
-> step publishes it; nothing is added to `reports/`. A run is useful, a
+> pins the count. A run writes to gitignored `report-output/` and the `verify`
+> job publishes it; nothing is added to `reports/`. A run is useful, a
 > permanent history of runs is not — read it in the Actions run, or copy it out.
 
 It runs **weekly on a cron (Mondays 05:23 UTC), restored 2026-09-20**, and can
 still be triggered on demand from Actions → scheduled-report → *Run workflow*
-with a chosen persona and time range.
+with a chosen persona and time range. The time range is checked before anything is fetched: a whole number of at most three digits and a unit (`m`, `h`, `d`, `w` or `mo`).
 
 > **The weekly cron was removed (#170), then restored.** Each run costs a full
 > agent session — the first successful one took 50 turns — to report on three
@@ -117,9 +117,18 @@ repo or fork. The `prefetch` job still runs, since it needs no model
 credential. A **scheduled** run with neither set fails instead: the weekly
 report stopping silently is a fault, and nothing else would say so.
 
-> **Verified end to end in its current shape** -- two jobs, no MCP server in
-> the agent's job, published rather than committed -- by run `35511896414`
-> (2026-09-20), and again read-only by run `37120720027` (2026-10-03).
+> **Changed on 2027-01-01 and not yet run in its current shape.** The workflow
+> now has three jobs (`prefetch`, `generate`, `verify`), the agent has no shell
+> and may write under `report-output/` only, and every job installs by digest
+> from `mcp/requirements-locked.txt`. The install was run on Python 3.11, 3.12
+> and 3.13, and the agent's part was rehearsed without a shell against 8 MB of
+> recorded feed data, both away from GitHub. **Dispatch the workflow once by
+> hand and read the run before relying on the Monday schedule.**
+>
+> The shape before it -- two jobs, no MCP server in the agent's job, published
+> rather than committed, the agent holding a shell -- was verified end to end
+> by run `35511896414` (2026-09-20), and again read-only by run `37120720027`
+> (2026-10-03).
 >
 > **History:** the first live-feed report came from run `33326622088` on
 > 2026-08-30, in the retired single-job design, which produced
@@ -149,7 +158,7 @@ it (*Agent credential isolation* in `validate.yml`), and the reason is worth
 understanding before working around the check.
 
 This workflow runs an LLM agent whose entire job is to ingest untrusted content
-— threat feeds, vendor blogs, leak-site aggregators, arbitrary web pages —
+— the text of threat feeds, which anyone can write to; it has no web tool and fetches nothing itself —
 and its output is published to the run summary and job log. That is a
 prompt-injection surface by construction: the reports quote adversary-controlled
 text. Any credential in that step's environment is reachable by the agent and
@@ -166,7 +175,69 @@ configurable". So `echo $VIRUSTOTAL_API_KEY` is available under any Bash allow
 rule, and writing deny rules for every way a shell can read its own environment
 is whack-a-mole that would only look like protection.
 
-This is now implemented, and as a **separate job** rather than a separate step
+<a id="the-agent-has-no-shell"></a>
+
+### The model credential is in the agent's job, so the agent has no shell
+
+One credential cannot be moved to another job: the model credential, which the
+agent's own process needs. Until 2027-01-01 the agent was also allowed `Bash`.
+Everything above about feed keys then applied to the model key: a shell reads
+its parent's environment (`/proc/<pid>/environ` is open to the same user),
+GitHub-hosted runners have open outbound internet, and a sentence planted in a
+feed record was all it took to ask. A review found it; no run is known to have
+been abused.
+
+The agent's tools are now `Read`, `Grep`, `Glob`, and `Edit` under
+`report-output/` only:
+
+```text
+--allowedTools "Read,Grep,Glob,Edit(report-output/**)"
+--disallowedTools "Bash,WebFetch,WebSearch,Read(//proc/**),Read(//dev/**)"
+```
+
+- `Bash` is in the deny list by its bare name, which takes the tool out of the
+  model's context. Leaving it off the allowed list would hold only as long as
+  the action denies whatever no rule covers.
+- An `Edit` rule is the one that covers the Write tool; a `Write(path)` rule
+  matches nothing. So the agent can write its report and cannot touch the
+  checkout.
+- `/proc` and `/dev` both lead to the process's own environment, and a `Read`
+  deny rule is applied to Grep and Glob as well.
+- `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` is set on the step. With no shell and no
+  MCP server the agent starts nothing; it is the second lock.
+- The job sets up no Python and installs nothing.
+
+The feed file is several megabytes of indented JSON with sorted keys, one value
+to a line, so the agent reads it in pages and searches it with Grep. The prompt
+says so, and hands it the date, which it used to ask the shell for.
+
+A shell was also how the agent counted. The first rehearsal without one made 85
+searches, could give the number of threat names only as "at least 32", and could
+not say how many records two feeds had both reported. So `prefetch` now runs
+[`mcp/scripts/digest_feeds.py`](../mcp/scripts/digest_feeds.py) after the fetch
+and uploads `feed-digest.json` beside the feed file: records per source and
+type, the oldest and newest date each source carries with a count per day for
+its 14 newest days, how often each tag and threat name occurs, and the corroborated records by pair of feeds. It is a
+fixed script and it counts; it chooses and ranks nothing. A tally of more than
+200 distinct values lists the 200 most frequent and says it is truncated, with
+the exact number of distinct values beside it. Where the digest and the feed
+file differ, the feed file is right, and the digest's first key says so.
+A second rehearsal, with the digest, wrote its report in 43 tool calls where
+the first took 130, and that report passed the same checks. `--max-turns` went
+from 80 to 200 on the first figure.
+
+**The report is published and checked in a third job.** `verify` starts from its
+own checkout, holds no credential, runs no agent, and downloads the
+`threat-intel-report` artifact. It writes the report to the run summary and the
+job log and then runs `evals/run.py --files` over it. Those steps used to be the
+last two of `generate`, in the agent's checkout, where the checker was a file
+the agent could have rewritten.
+
+The `persona` input is a choice among the skill's six personas and is checked
+again before the agent starts, because its value is pasted into the prompt.
+`mcp/tests/test_report_workflow.py` holds all of this.
+
+Feed keys are kept from the agent by a **separate job** rather than a separate step
 (#169). The `prefetch` job holds every feed credential, runs a fixed script
 ([`mcp/scripts/prefetch_feeds.py`](../mcp/scripts/prefetch_feeds.py)), and
 uploads the result as an artifact; the `generate` job runs `needs: prefetch`,
@@ -282,7 +353,7 @@ described or ran it.
 
 [`report-staleness.yml`](../.github/workflows/report-staleness.yml) checks
 whether anything has touched `reports/` in the last **10 days** and opens (or
-bumps) a `Report pipeline stale` issue if not.
+bumps) a `Report pipeline stale` issue if not. It finds its open alarm by the `report-staleness-alarm` label and its own account, never by the title, which anyone can type: keep the label on the issue.
 
 It is **manual-only, and deliberately so** (#170): with nothing committing to
 `reports/`, its condition is permanently true, so on a schedule it would refile the same issue forever —

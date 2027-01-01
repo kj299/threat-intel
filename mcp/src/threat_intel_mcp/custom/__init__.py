@@ -1,12 +1,11 @@
 """An operator's own APIs, added with a settings file and no code.
 
 See ``docs/add-your-own-api.md``. ``config`` reads and checks the file, ``adapter``
-talks to the APIs, and ``python -m threat_intel_mcp.custom`` checks and tries them.
+talks to the APIs, and ``python -P -m threat_intel_mcp.custom`` checks and tries them.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -94,8 +93,11 @@ def load_custom_feeds(
     path: str | None = None,
 ) -> CustomFeeds:
     """Build the operator's feeds from the file at ``path`` or in the environment."""
-    feeds, errors = config.load(path or os.environ.get(config.ENV_VAR), reserved_names)
-    out = CustomFeeds(credentials, errors=errors)
+    refused: list[str] = []
+    if not path:
+        path, refused = config.from_environment()
+    feeds, errors = config.load(path, reserved_names)
+    out = CustomFeeds(credentials, errors=refused + errors)
     # A mapping that does not fit will not fit a second time, and each try may
     # come off a paid quota.
     no_retry = (*no_retry_on, UpstreamFormatError)

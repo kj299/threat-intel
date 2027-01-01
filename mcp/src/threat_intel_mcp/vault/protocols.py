@@ -20,7 +20,7 @@ the *missing key*, never the *retrieved value*.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .base import CredentialError, CredentialNotFoundError, CredentialProvider
 
@@ -80,12 +80,18 @@ def _as_bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in _TRUTHY
 
 
+# The secret field of each bundle below is declared ``repr=False``. A dataclass
+# prints every field by default, so a bundle in an f-string, a log call or an
+# assertion message was its token, its password or its private key in the clear.
+# The value is still there to be used; it is only never printed.
+
+
 @dataclass(frozen=True)
 class GraphQLCredentials:
     """Credentials for a GraphQL intel source (operator-supplied endpoint)."""
 
     endpoint: str
-    token: str | None = None
+    token: str | None = field(default=None, repr=False)
     auth_header: str = "Authorization"
     auth_scheme: str = "Bearer"
 
@@ -108,7 +114,7 @@ class WebSocketCredentials:
     """Credentials for a WebSocket streaming intel source."""
 
     url: str
-    token: str | None = None
+    token: str | None = field(default=None, repr=False)
     auth_header: str = "Authorization"
     auth_scheme: str = "Bearer"
     subprotocol: str | None = None
@@ -136,7 +142,7 @@ class MQTTCredentials:
     port: int = 8883
     topic: str = "#"
     username: str | None = None
-    password: str | None = None
+    password: str | None = field(default=None, repr=False)
     tls: bool = True
 
     @classmethod
@@ -166,7 +172,7 @@ class GRPCCredentials:
     target: str  # host:port
     root_cert: str | None = None
     client_cert: str | None = None
-    client_key: str | None = None
+    client_key: str | None = field(default=None, repr=False)
     use_tls: bool = True
 
     def __post_init__(self) -> None:

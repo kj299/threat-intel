@@ -7,7 +7,7 @@ import logging
 import hvac
 import hvac.exceptions
 
-from .base import CredentialError, CredentialNotFoundError
+from .base import CredentialError, CredentialNotFoundError, clean_credential
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ class VaultCredentialProvider:
                 f"'{self._mount_point}/data/{path}'."
             )
 
-        return str(value)
+        return clean_credential(str(value), f"'{self._mount_point}/data/{path}'")
 
     # ------------------------------------------------------------------
     # CredentialProvider protocol

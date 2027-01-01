@@ -24,6 +24,11 @@ jobs:
   validate:
     name: JSON, YAML, and schema conformance
     runs-on: ubuntu-latest
+    # A job with no limit runs for six hours before GitHub stops it. The checks
+    # themselves take about ten seconds on a laptop (scripts/validate.py runs
+    # the same steps); the rest is the checkout and the installs. 15 leaves
+    # room for a slow package index and still ends a hung step within the hour.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -36,7 +41,7 @@ jobs:
       - name: Install dependencies (pinned)
         # Issue #80: same lock as the mcp-tests job — these packages are
         # part of that resolved set, so both jobs agree on versions.
-        run: pip install jsonschema pyyaml rfc3339-validator pytest -c mcp/constraints-dev.txt
+        run: python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
 
       - name: "Relative markdown links resolve (issue #86)"
         run: |
@@ -941,15 +946,34 @@ jobs:
           # that fetches first and hands the agent a data file -- the shape
           # scheduled-report.yml's prefetch job uses. See docs/report-runbook.md.
           #
-          # Model credentials (ANTHROPIC_API_KEY / CLAUDE_CODE_OAUTH_TOKEN) are
-          # deliberately exempt: the agent authenticates with them by
-          # construction, so isolating them from itself is not a coherent goal.
+          # Model credentials are the one exception, by name: the agent
+          # authenticates with them, so its job has to be handed them. They are
+          # listed below, and the list is the whole of what the job may take.
+          #
+          # An allow-list, not a list of names to refuse. The first version
+          # searched the agent's job for the names the adapters read, and
+          # five feeds are stored in this repository under other names
+          # (`SHODAN`, `ABUSEIPDB`, `VIRUSTOTAL_API`, `ALIENVAULT_OTX_API`,
+          # `GREYNOISE_API`; scheduled-report.yml reads both). A job handed
+          # `secrets.SHODAN` passed, and so did `toJSON(secrets)`,
+          # `secrets['SHODAN_' + 'API_KEY']` and an `env:` at the top of the
+          # file, which reaches every job. None of those names a refused name.
           import pathlib, re, sys, yaml
 
+          # What the agent's job may read from the secrets context, and nothing
+          # else: the three names the model credential is stored under and the
+          # workspace id one kind of API key needs.
+          MODEL_CREDENTIALS = frozenset(
+              ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDEOUATH", "ANTHROPIC_WORKSPACE_ID"]
+          )
+
           adapters = pathlib.Path("mcp/src/threat_intel_mcp/adapters")
-          # Derive the credential names from the adapters rather than hardcoding
-          # a list: EnvCredentialProvider maps (adapter, key) -> {ADAPTER}_{KEY}
-          # (vault/env.py), so a new credentialed feed is covered automatically.
+          # The names the adapters read are still refused by name as well, so a
+          # feed credential written into the job without the secrets context
+          # (a literal, a repository variable) is reported too. Derived from the
+          # adapters rather than hardcoded: EnvCredentialProvider maps
+          # (adapter, key) -> {ADAPTER}_{KEY} (vault/env.py), so a new
+          # credentialed feed is covered automatically.
           pattern = re.compile(r'_credentials\.get\(\s*"([a-z0-9_]+)"\s*,\s*"([a-z_]+)"\s*\)')
           expected = set()
           for src in sorted(adapters.glob("*.py")):
@@ -961,66 +985,139 @@ jobs:
                     "silently pass forever.")
               sys.exit(1)
 
-          workflow = pathlib.Path(".github/workflows/scheduled-report.yml")
-          # Match against the PARSED workflow, not the raw text. Comments are the
-          # difference: the header explains this rule and names two credentials
-          # as examples of what not to add, which a substring scan of the file
-          # would flag. Round-tripping through the YAML parser drops comments and
-          # keeps everything that actually reaches the runner -- env: keys,
-          # secrets expressions, run scripts, action inputs.
-          doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+          def strings(node):
+              """Every key and every text value under a parsed YAML node."""
+              if isinstance(node, dict):
+                  for key, value in node.items():
+                      yield str(key)
+                      yield from strings(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      yield from strings(value)
+              elif isinstance(node, str):
+                  yield node
 
-          # Scoped to the AGENT'S JOB, not the whole file (#169).
-          #
-          # It used to scan the file, which made the architecture its own error
-          # message recommends -- fetch separately, hand the agent a data file --
-          # impossible to implement here. The invariant was never "this file
-          # names no credential"; it is "no credential reaches the agent's
-          # environment". Jobs run on separate machines and do not share an
-          # environment, so scoping to the agent's job states the real rule and
-          # is stricter about it: it now also refuses a job that pulls in every
-          # secret wholesale.
-          #
-          # Which job is the agent's is derived, not hardcoded: any job invoking
-          # anthropics/claude-code-action. A second agent job added later is
-          # therefore covered automatically.
-          agent_jobs = {
-              name: job
-              for name, job in doc.get("jobs", {}).items()
-              if any(
-                  "claude-code-action" in str(step.get("uses", ""))
-                  for step in job.get("steps", [])
-              )
-          }
-          if not agent_jobs:
+          # The context's name as a word. Expressions ignore case, so this does.
+          CONTEXT = re.compile(r"(?i)(?<![\w.])secrets(?!\w)")
+          EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+
+          def uses(text, expression):
+              """What `text` takes from the secrets context besides a model credential.
+
+              Inside an expression every mention of the context has to be
+              `secrets.<a model credential>`; anything else -- an index, a
+              wildcard, the context passed whole to toJSON() or format() -- can
+              reach any secret. Outside one, the same shapes are refused where
+              they are written out, and the bare word is left alone: a shell
+              comment may say "secrets".
+              """
+              found = []
+              for mention in CONTEXT.finditer(text):
+                  rest = text[mention.end():]
+                  named = re.match(r"\s*\.\s*([A-Za-z_][\w-]*)" if expression else r"\.([A-Za-z_][\w-]*)", rest)
+                  if named:
+                      if named.group(1).upper() not in MODEL_CREDENTIALS:
+                          found.append(f"secrets.{named.group(1)}")
+                  elif re.match(r"\s*\[" if expression else r"\[", rest):
+                      found.append("secrets[...], a secret chosen by an expression")
+                  elif re.match(r"\s*\.\s*\*" if expression else r"\.\*", rest):
+                      found.append("secrets.*, every secret")
+                  elif expression or re.search(r"(?i)toJSON\s*\(\s*$", text[:mention.start()]):
+                      found.append("the whole secrets context (toJSON(secrets) or the like)")
+              return found
+
+          def taken(node):
+              """Every such use under a parsed YAML node, in its expressions and in its plain text."""
+              found = []
+              for text in strings(node):
+                  bodies = EXPRESSION.findall(text)
+                  for body in bodies:
+                      found += uses(body, True)
+                  found += uses(EXPRESSION.sub(" ", text), False)
+              return found
+
+          def conditions(job):
+              """`if:` is an expression written without the braces: the job's own, and each step's."""
+              found = [job.get("if")] + [step.get("if") for step in job.get("steps") or [] if isinstance(step, dict)]
+              return [str(value) for value in found if value is not None]
+
+          report = pathlib.Path(".github/workflows/scheduled-report.yml")
+          failures = []
+          agents = []
+          # Every workflow is read, so an agent added to another file is held to
+          # the same rule; scheduled-report.yml is the one that must have one.
+          for workflow in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
+              # Match against the PARSED workflow, not the raw text. Comments are
+              # the difference: the header explains this rule and names
+              # credentials as examples of what not to add, which a scan of the
+              # file's text would flag. The parser drops comments and keeps what
+              # reaches the runner -- env: keys, expressions, run scripts, action
+              # inputs.
+              doc = yaml.safe_load(workflow.read_text(encoding="utf-8")) or {}
+
+              # Scoped to the AGENT'S JOB, not the whole file (#169): jobs run
+              # on separate machines and share no environment, and the feed
+              # credentials have to be named somewhere -- in the job that
+              # fetches. Which job is the agent's is derived, not hardcoded: any
+              # job invoking anthropics/claude-code-action.
+              agent_jobs = {
+                  name: job
+                  for name, job in (doc.get("jobs") or {}).items()
+                  if isinstance(job, dict) and any(
+                      "claude-code-action" in str(step.get("uses", ""))
+                      for step in job.get("steps") or [] if isinstance(step, dict)
+                  )
+              }
+              if not agent_jobs:
+                  continue
+              agents += [f"{workflow.name}: {name}" for name in sorted(agent_jobs)]
+
+              # An `env:` at the top of the file is set in every job, the
+              # agent's included, so in a workflow that runs an agent it may
+              # take nothing from the secrets context at all.
+              top = sorted(set(taken(doc.get("env")) + [
+                  f"secrets.{name}" for name in re.findall(r"(?i)(?<![\w.])secrets\s*\.\s*([A-Za-z_][\w-]*)",
+                                                            " ".join(strings(doc.get("env"))))
+              ]))
+              if top:
+                  failures.append(f"{workflow.name}: the workflow-level env reads {', '.join(top)}, "
+                                  "and that env reaches the agent's job")
+
+              for name, job in agent_jobs.items():
+                  found = taken(job)
+                  for condition in conditions(job):
+                      found += uses(condition, True)
+                  if found:
+                      failures.append(f"{workflow.name}: job {name!r} reads {', '.join(sorted(set(found)))}")
+                  text = "\n".join(strings(job))
+                  hits = sorted(cred for cred in expected if cred in text)
+                  if hits:
+                      failures.append(f"{workflow.name}: job {name!r} names {', '.join(hits)}")
+                  # `secrets: inherit` would hand the job everything, and it is
+                  # a key, not an expression.
+                  if str(job.get("secrets", "")).strip() == "inherit":
+                      failures.append(f"{workflow.name}: job {name!r} uses `secrets: inherit`")
+
+          if not any(agent.startswith(report.name + ":") for agent in agents):
               print("FAIL: found no job using claude-code-action in "
-                    f"{workflow.name}. Either the agent step moved and this "
+                    f"{report.name}. Either the agent step moved and this "
                     "check now guards nothing, or the workflow changed shape.")
               sys.exit(1)
 
-          failures = []
-          for name, job in agent_jobs.items():
-              text = yaml.dump(job)
-              hits = sorted(cred for cred in expected if cred in text)
-              if hits:
-                  failures.append(f"job {name!r} references: {', '.join(hits)}")
-              # `secrets: inherit` would hand the job everything, which no
-              # credential-name scan can see.
-              if str(job.get("secrets", "")).strip() == "inherit":
-                  failures.append(f"job {name!r} uses `secrets: inherit`")
-
           if failures:
-              print("FAIL: the agent's job must hold no feed credential:")
+              print("FAIL: the agent's job may read only the model credentials "
+                    f"({', '.join(sorted(MODEL_CREDENTIALS))}):")
               for line in failures:
                   print(f"  {line}")
               print()
-              print("These would sit in the environment of an agent that reads "
+              print("Anything else would sit in the environment of an agent that reads "
                     "untrusted web content and publishes its output. Fetch the feeds "
                     "in a SEPARATE JOB and pass the agent a data file instead -- "
                     "the shape the `prefetch` job already uses.")
               sys.exit(1)
           print(f"OK: none of the {len(expected)} feed credentials appear in "
-                f"the agent job(s): {', '.join(sorted(agent_jobs))}")
+                f"the agent job(s): {', '.join(agent.split(': ', 1)[1] for agent in agents)}; "
+                "they read nothing from the secrets context but the model credentials")
           PY
 
 
@@ -1136,20 +1233,54 @@ jobs:
 
           # The bundled server must launch by module, not via the console script:
           # that shim is missing from PATH on common Windows installs (issue #76).
-          server = (manifest.get("mcpServers") or {}).get("threat-intel")
+          #
+          # And with -P, always. `python -m` alone puts the working directory
+          # first on the import path, and a plugin's server starts in whatever
+          # folder the session was opened in. A `threat_intel_mcp.py` there, or a
+          # folder named like a package the server imports (this repository has
+          # an `mcp/` folder at its root), would be loaded in place of the
+          # installed code, in the process that holds the feed keys. -P leaves
+          # the working directory off the import path.
+          #
+          # The whole entry is compared, not its first words: `bash -m
+          # threat_intel_mcp` begins with the same two arguments and runs a file
+          # of that name from the working directory.
+          launch = {"command": "python", "args": ["-P", "-m", "threat_intel_mcp"]}
+          servers = manifest.get("mcpServers")
+          server = servers.get("threat-intel") if isinstance(servers, dict) else None
           if not isinstance(server, dict):
-              errors.append("mcpServers must declare a 'threat-intel' server")
-          elif server.get("args", [])[:2] != ["-m", "threat_intel_mcp"]:
+              errors.append("mcpServers must be an object that declares a 'threat-intel' server")
+          elif server != launch:
               errors.append(
-                  f"'threat-intel' server must launch with ['-m', 'threat_intel_mcp'], got {server.get('args')!r}"
+                  f"'threat-intel' server must be exactly {launch!r}, got {server!r}"
               )
+
+          # The documents show the same line to copy, so they are held to it too.
+          # A launch line is `-m threat_intel_mcp` with no further name after
+          # the module (`-m threat_intel_mcp.render` is a different program; a
+          # full stop that ends a sentence is not), in its shell form or as a
+          # JSON `args` list.
+          shown = re.compile(r'(?:(-P\s+)?-m\s+threat_intel_mcp(?!\w|\.\w))|(?:("-P",\s*)?"-m",\s*"threat_intel_mcp")')
+          documents = [pathlib.Path("README.md"), pathlib.Path("mcp/README.md")] + sorted(
+              p for p in pathlib.Path("docs").rglob("*.md") if "releases" not in p.parts
+          )
+          found = 0
+          for document in documents:
+              for number, line in enumerate(document.read_text(encoding="utf-8").splitlines(), 1):
+                  for match in shown.finditer(line):
+                      found += 1
+                      if not (match.group(1) or match.group(2)):
+                          errors.append(f"{document}:{number} shows the launch line without -P: {line.strip()[:100]!r}")
+          if not found:
+              errors.append("found no launch line in README.md, mcp/README.md or docs/ -- has its wording changed? "
+                            "This check would pass forever.")
 
           if errors:
               print("FAIL: plugin manifest problems:")
               for e in errors:
                   print(f"  {e}")
               sys.exit(1)
-          print(f"OK: plugin manifest '{name}' v{truth} ships {skill_md} and launches the server by module")
+          print(f"OK: plugin manifest '{name}' v{truth} ships {skill_md} and launches the server by module with -P")
           PY
 
   mcp-tests:
@@ -1158,6 +1289,11 @@ jobs:
     # of the support statement unverified.
     name: MCP tests and lint (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    # The suite is mock-only: about half a minute on a laptop, more under
+    # coverage and with the install in front of it. At 20 only a test that
+    # hangs (a socket, a subprocess that never exits) meets the limit, and it
+    # meets it long before GitHub's six hours.
+    timeout-minutes: 20
     strategy:
       fail-fast: false # one version failing shouldn't hide the others' results
       matrix:
@@ -1176,7 +1312,9 @@ jobs:
         # Issue #80: -c pins the exact transitive set. ruff and coverage are in
         # the dev extra, so lint runs at a pinned version too — an unpinned ruff
         # 0.16.0 previously broke the build mid-PR.
-        run: pip install -e ".[dev]" -c constraints-dev.txt
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements-locked.txt
+          python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Run tests
         # `coverage run` rather than `pytest --cov`: `coverage` is already in the

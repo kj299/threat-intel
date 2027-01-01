@@ -56,8 +56,8 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialNotFoundError
-from .base import FetchResult, guard_parsed, read_json
+from ..vault.base import CredentialNotFoundError, header_credential
+from .base import CappedAsyncClient, FetchResult, UpstreamFormatError, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -182,13 +182,13 @@ class FeodoTrackerAdapter:
         if self._credentials is None:
             return {}
         try:
-            key = self._credentials.get("abusech", "auth_key")
+            key = header_credential(self._credentials.get("abusech", "auth_key"), "abusech", "auth_key")
         except CredentialNotFoundError:
             return {}
         return {"Auth-Key": key} if key else {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "Accept": "application/json",
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
@@ -253,7 +253,7 @@ class FeodoTrackerAdapter:
 def _parse_body(body: Any) -> list[dict[str, Any]]:
     """Parse the blocklist array into ioc_network dicts."""
     if not isinstance(body, list):
-        raise RuntimeError(
+        raise UpstreamFormatError(
             "Feodo blocklist was not a JSON array -- the download format has "
             f"probably changed (got {type(body).__name__})"
         )

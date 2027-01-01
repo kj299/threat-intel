@@ -28,8 +28,16 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, parse_time_range, read_json
+from ..vault.base import CredentialProvider, header_credential
+from .base import (
+    CappedAsyncClient,
+    FetchResult,
+    capped_note,
+    guard_parsed,
+    parse_time_range,
+    read_json,
+    remember,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -157,8 +165,8 @@ class OTXAdapter:
         self._cache: dict[timedelta, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        api_key = self._credentials.get("otx", "api_key")
-        return httpx.AsyncClient(
+        api_key = header_credential(self._credentials.get("otx", "api_key"), "otx", "api_key")
+        return CappedAsyncClient(
             headers={
                 "X-OTX-API-KEY": api_key,
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
@@ -264,7 +272,12 @@ class OTXAdapter:
 
         while pages_fetched < MAX_PAGES:
             if next_url is not None:
-                logger.info("OTX request: url=%s", redact_url(next_url))
+                # The address of the next page is the feed's own text, and may
+                # name any host (the egress guard refuses one that is not
+                # OTX's). So this line says which page, and the address goes to
+                # DEBUG, as a repr cut to a length.
+                logger.info("OTX request: next page, number %d", pages_fetched + 1)
+                logger.debug("OTX next page: url=%r", redact_url(next_url)[:512])
                 resp = await client.get(next_url)
             else:
                 logger.info("OTX request: url=%s", redact_url(base_url))
@@ -312,6 +325,6 @@ class OTXAdapter:
             items_understood=understood,
         )
 
-        self._cache[window] = (iocs, notes, now + CACHE_TTL_SECONDS)
+        remember(self._cache, window, (iocs, notes, now + CACHE_TTL_SECONDS))
         logger.info("OTX cached: records=%d pages=%d", len(iocs), pages_fetched)
         return iocs, notes

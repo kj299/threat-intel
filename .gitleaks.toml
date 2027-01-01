@@ -15,13 +15,26 @@ useDefault = true
 # anything other than the scrubber's placeholder.
 #   auth-key:
 #   - 0123456789abcdef...
+#   Authorization:
+#   - Bearer 0123456789abcdef...
+#
+# The names are the ones the recorder scrubs (SECRET_HEADERS in
+# mcp/src/threat_intel_mcp/secret_fields.py). A name is matched by its ending,
+# so `key` also stands for x-api-key and `cookie` for set-cookie, and
+# `authorization` for proxy-authorization. x-auth-token ends in none of the
+# others and was on that list but not on this one.
+#
+# One scheme word may stand before the value (Bearer, Basic, Token, Key,
+# Api-Key, SSWS ...). Without that the rule read "Bearer", found six characters
+# where it wants sixteen, and reported nothing: every Authorization header that
+# carries a scheme went unseen, which is most of them.
 [[rules]]
 id = "vcr-credential-header-value"
 description = "Unredacted credential header in a recorded cassette (vcrpy list shape)"
-regex = '''(?i)(?:auth-key|key|apikey|x-apikey|x-otx-api-key|authorization|cookie|x-api-key|api-key):\s*\n\s*-\s*['"]?([A-Za-z0-9+/=_.-]{16,})'''
+regex = '''(?i)(?:auth-key|key|apikey|x-apikey|x-otx-api-key|authorization|cookie|x-api-key|api-key|x-auth-token):\s*\n\s*-\s*['"]?(?:[a-z][a-z0-9_-]{1,15}[ \t]+)?([A-Za-z0-9+/=_.-]{16,})'''
 secretGroup = 1
 entropy = 3.0
-keywords = ["auth-key", "apikey", "x-apikey", "x-otx-api-key", "authorization", "cookie", "x-api-key", "api-key", "key:"]
+keywords = ["auth-key", "apikey", "x-apikey", "x-otx-api-key", "authorization", "cookie", "x-api-key", "api-key", "key:", "x-auth-token"]
 
 # abuse.ch Auth-Key (URLhaus, ThreatFox, Feodo Tracker, MalwareBazaar): 48 hex.
 [[rules]]
@@ -64,19 +77,35 @@ keywords = ["api_key", "auth_key", "api_secret", "api_id", "secret_id", "role_id
 
 [allowlist]
 description = "Known non-secrets"
+# Each pattern is tried against the value a rule captured (its secret), not
+# against the line, and each is anchored at both ends: the WHOLE value has to
+# be one of these. They used to match anywhere inside it, so a real key was let
+# through if it happened to hold one of these strings: `str` and a `/` or a
+# `+` after it, which a few in a thousand base64 key blocks do, or the text
+# "test-key". Checked with gitleaks 8.21.2, the version secret-scan.yml runs.
+# When adding one, write `^` and `$` and name the value it is for.
 regexes = [
   # the scrubber's placeholder, as every committed cassette records it
-  '''\[REDACTED\]''',
+  '''^['"]?\[REDACTED\]['"]?$''',
   # fake keys the tests use on purpose; the words say so
-  '''(?i)sk-live-DO-NOT-(?:LEAK|COMMIT)-[0-9a-f]+''',
-  '''(?i)sk-live-abcdef123456''',
-  '''(?i)test-[a-z0-9-]*-?(?:key|secret)(?:-do-not-use[a-z-]*)?''',
-  '''supersecrettoken12345''',
+  '''(?i)^sk-live-DO-NOT-(?:LEAK|COMMIT)-[0-9a-f]{1,16}$''',
+  '''(?i)^sk-live-abcdef123456$''',
+  # test-shodan-key-do-not-use-in-prod, abusech-test-key, test-key-not-real:
+  # short words joined by hyphens, "test" among them, ending in key or secret
+  # and then words only. No part is long enough to be key material.
+  '''(?i)^(?:[a-z0-9]{1,12}-){0,3}test-(?:[a-z0-9]{1,12}-){0,4}(?:key|secret)(?:-[a-z]{1,12}){0,6}$''',
+  '''^supersecrettoken12345$''',
+  # the placeholders of mcp/.env.example: your-shodan-api-key-here. Short words
+  # joined by hyphens between "your" and "here". A scan of the whole tree used
+  # to report eleven of them, which is eleven lines to read past each time.
+  '''(?i)^your-(?:[a-z0-9]{1,12}-){1,6}here$''',
   # workflow secret references and shell/env expansion are names, not values
-  '''\$\{\{\s*secrets\.[A-Z0-9_]+(?:\s*\|\|\s*secrets\.[A-Z0-9_]+)*\s*\}\}''',
-  '''\$\{?[A-Z][A-Z0-9_]*\}?''',
-  # code that reads a credential, not a credential: attribute access and calls
-  '''(?i)(?:os\.environ|getenv|secrets\.|typing\.|Optional|str\b|bytes\b|self\.|\.get\(|_credentials)''',
+  '''^\$\{\{\s*secrets\.[A-Z0-9_]+(?:\s*\|\|\s*secrets\.[A-Z0-9_]+)*\s*\}\}$''',
+  '''^\$\{?[A-Z][A-Z0-9_]*\}?$''',
+  # code that reads a credential, not a credential: a dotted path of names
+  # that starts at self, or os.environ / os.getenv. The line
+  # `api_key = self._credentials.get(...)` is captured as `self._credentials.get`.
+  '''^(?:self(?:\.[A-Za-z_][A-Za-z0-9_]*){1,6}|os\.(?:environ|getenv)(?:\.[A-Za-z_][A-Za-z0-9_]*){0,3})$''',
 ]
 paths = [
   # negative schema fixtures hold deliberately malformed hashes, not keys

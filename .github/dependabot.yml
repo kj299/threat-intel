@@ -19,7 +19,10 @@ updates:
     # usually caught and pulled within hours: agent-framework 1.26.1/1.26.2
     # (2026-11-17) were live on PyPI for 41 minutes. GitHub documents that
     # cooldown applies to version updates only, so security updates still
-    # arrive at once.
+    # arrive at once. They arrive only where Dependabot alerts are turned on
+    # in the repository's settings: on 2027-01-01 they were off, and three
+    # pins in constraints-dev.txt had published advisories that nothing here
+    # had reported.
     cooldown:
       default-days: 7
     groups:

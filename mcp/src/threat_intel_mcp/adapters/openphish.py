@@ -68,7 +68,7 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from .base import FetchResult, guard_parsed
+from .base import CappedAsyncClient, FetchResult, guard_parsed
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +133,7 @@ class OpenPhishAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={"User-Agent": "threat-intel-mcp (kj299/threat-intel)"},
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
             # openphish.com 302s to the vendor's own GitHub mirror; the

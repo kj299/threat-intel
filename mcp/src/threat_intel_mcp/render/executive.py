@@ -95,9 +95,17 @@ def risk_band(score: int | float) -> tuple[str, str]:
 
 
 def _trend(value: str | None) -> tuple[str, str]:
+    """A trend as (glyph, word), both ready to be written into the page.
+
+    A word that is none of the known ones is shown as it came, ESCAPED. It is
+    the report's own text, and the two callers write what this returns straight
+    into markup: returned as it stood, it was the one value on the page that
+    reached the browser unescaped.
+    """
     if not value:
         return "", "not reported"
-    return _TRENDS.get(str(value).strip().lower(), _TRENDS.get(str(value).strip(), ("", str(value))))
+    word = str(value).strip()
+    return _TRENDS.get(word.lower()) or _TRENDS.get(word) or ("", _esc(word))
 
 
 def _esc(value: Any) -> str:
@@ -136,7 +144,7 @@ def render_executive_overview(skill_output: dict[str, Any]) -> str:
         _footer(meta, so.get("coverage_ledger")),
     ]
     body = "\n".join(p for p in parts if p)
-    return _DOCUMENT.format(style=_STYLE, body=body)
+    return _DOCUMENT.format(style=_STYLE, body=body, csp=_CSP)
 
 
 # ─── Sections ────────────────────────────────────────────────────────────────
@@ -439,9 +447,16 @@ th{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink2
 }
 """
 
+# The policy the markdown report page carries (render/report.py): no script, no
+# image, no frame, nothing from the network. Every value is escaped on its way
+# in; this is what still holds if one ever is not.
+_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
 _DOCUMENT = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{csp}">
+<meta name="referrer" content="no-referrer">
 <title>Executive Threat Overview</title>
 <style>{style}</style></head>
 <body><div class="pg">
