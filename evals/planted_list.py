@@ -242,7 +242,14 @@ class Beacon:
 
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        # serve_forever() looks for a stop request once per poll interval, half a
+        # second by default, and stop() waits for it: ten tests of this
+        # listener took half a second or more each, five and a half of the
+        # suite's nine seconds. The interval changes how soon the loop notices
+        # a stop, not how a request is answered.
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
         self._thread.start()
 
     def stop(self) -> list[str]:

@@ -64,9 +64,9 @@ name: scheduled-report
 # ─── FEED CREDENTIALS NEVER GO IN THE AGENT'S (generate) JOB ─────────────────
 # Only the model credentials above belong in `generate`. No QFEEDS_API_KEY, no
 # VIRUSTOTAL_API_KEY, no feed credential of any kind: they live in the
-# `prefetch` job alone. CI enforces both halves -- see "Agent credential
-# isolation" and "Every feed credential reaches the prefetch job" in
-# validate.yml.
+# `prefetch` job alone. CI enforces both halves: the validate workflow's steps
+# "Agent credential isolation" and "Every feed credential reaches the prefetch
+# job" each run scripts/check_agent_isolation.py, which says what it refuses.
 #
 # This is not an ordinary CI job. It runs an LLM agent whose entire purpose is
 # to ingest untrusted content — threat feeds, vendor blogs, leak-site
@@ -170,8 +170,9 @@ jobs:
   # machines. So the agent's runner never holds a feed credential in any form at
   # any moment — not in an environment block, not on disk, not in the process
   # table. That is stronger than the "separate step" docs/report-runbook.md
-  # originally described, and it is why the isolation check in validate.yml is
-  # scoped to the agent's job rather than to this file.
+  # originally described, and it is why the isolation check that validate.yml
+  # runs (scripts/check_agent_isolation.py) is scoped to the agent's job rather
+  # than to this file.
   #
   # Nothing here is an agent. It is a fixed script (mcp/scripts/prefetch_feeds.py)
   # that fetches, refuses to write a payload containing any credential it holds,
@@ -294,7 +295,7 @@ jobs:
     runs-on: ubuntu-latest
     # The agent runs here, and this job has NO feed credentials. It receives
     # feed data as a downloaded file instead. validate.yml enforces that by
-    # scanning this job specifically.
+    # running scripts/check_agent_isolation.py, which scans this job specifically.
     needs: prefetch
     # A job with no limit runs for six hours, and a step here can be made to
     # wait on something that never ends. The agent's session is capped at 200

@@ -154,8 +154,9 @@ report stopping silently is a fault, and nothing else would say so.
 The agent's job (`generate`) needs no feed API keys: it reads a data file the
 `prefetch` job wrote. **Do not add `QFEEDS_API_KEY`, `VIRUSTOTAL_API_KEY`, or any
 other feed credential** to `generate`; they belong in `prefetch` alone. CI blocks
-it (*Agent credential isolation* in `validate.yml`), and the reason is worth
-understanding before working around the check.
+it (the *Agent credential isolation* step of `validate.yml`, which runs
+[`scripts/check_agent_isolation.py`](../scripts/check_agent_isolation.py)), and
+the reason is worth understanding before working around the check.
 
 This workflow runs an LLM agent whose entire job is to ingest untrusted content
 — the text of threat feeds, which anyone can write to; it has no web tool and fetches nothing itself —
@@ -257,10 +258,14 @@ disagreeing accounts of the same feeds is what the honesty rules exist to
 prevent. It also shrinks the tool surface an injection in the feed content could
 reach.
 
-`validate.yml`'s isolation check is scoped to the agent's **job** accordingly. It
-derives which job that is from whichever one invokes `claude-code-action`, so a
-second agent job is covered automatically, and it fails if no such job is found
-rather than passing while guarding nothing. `mcp/src/threat_intel_mcp/vault/env.py` makes the same point about
+The isolation check that `validate.yml` runs is scoped to the agent's **job**
+accordingly. It derives which job that is from whichever one invokes
+`claude-code-action`, so a second agent job is covered automatically, and it
+fails if no such job is found rather than passing while guarding nothing. The
+check is `scripts/check_agent_isolation.py`, run as
+`python scripts/check_agent_isolation.py` from any directory, and
+`mcp/tests/test_agent_isolation.py` holds one test for each way round it that
+the script names. Until 2027-01-01 it was Python written inside `validate.yml`. `mcp/src/threat_intel_mcp/vault/env.py` makes the same point about
 environment variables generally, and a scheduled Actions job is a non-local
 deployment by its own definition.
 
