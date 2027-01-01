@@ -17,6 +17,7 @@ API characteristics (as of 2026):
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -25,8 +26,8 @@ import httpx
 
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialProvider
-from .base import FetchResult, full_note, guard_parsed, read_json
+from ..vault.base import CredentialProvider, header_credential
+from .base import CappedAsyncClient, FetchResult, full_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +59,14 @@ def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
     if not ip:
         return None
 
-    score: int = int(entry.get("abuseConfidenceScore", 0))
+    # Read, never converted blind: `int()` raises a ValueError that quotes what
+    # it was given, and a ValueError is taken for the caller's mistake and shown
+    # to the client. A score that is not a whole number from 0 to 100 counts as
+    # 0, the lowest confidence.
+    raw = entry.get("abuseConfidenceScore", 0)
+    if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,3}", raw):
+        raw = int(raw)
+    score: int = raw if type(raw) is int and 0 <= raw <= 100 else 0
     confidence = _map_confidence(score)
     associated_threat = "abuse" if score >= 90 else "suspected_abuse"
 
@@ -86,8 +94,8 @@ class AbuseIPDBAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        api_key = self._credentials.get("abuseipdb", "api_key")
-        return httpx.AsyncClient(
+        api_key = header_credential(self._credentials.get("abuseipdb", "api_key"), "abuseipdb", "api_key")
+        return CappedAsyncClient(
             headers={
                 "Key": api_key,
                 "Accept": "application/json",

@@ -27,10 +27,10 @@ from typing import Any
 
 import httpx
 
-from ..audit import log_tool_call, redact_url
+from ..audit import log_tool_call, redact_url, safe_reason
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, guard_parsed
+from .base import CappedAsyncClient, FetchResult, capped_note, guard_parsed
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,17 @@ PAGE_SIZE = 4000
 # a wrong guess degrade honestly instead of failing.
 INTER_PAGE_DELAY_SECONDS = 1.0
 
+# The most pages one feed type is walked. The walk used to stop only when a page
+# came back short, so a server that never sent a short one was asked for the
+# next page for as long as the process ran: 717 requests in eight seconds in the
+# review's test, none of them the last. How long a real walk is has not been
+# seen: the recording (tests/cassettes/qfeeds.yaml) holds, for each feed type,
+# one full page of 4,000 and then HTTP 429 for the second, so it shows only
+# that each feed is longer than one page. 25 pages is 100,000 records of one
+# feed type, a limit chosen and not measured. A walk that stops here is
+# partial, and says so (``capped_note``).
+MAX_PAGES = 25
+
 
 class QFeedsAdapter:
     """Adapter for Q-Feeds (qfeeds.com) threat intelligence feeds."""
@@ -73,7 +84,7 @@ class QFeedsAdapter:
 
     def _make_client(self) -> httpx.AsyncClient:
         api_key = self._credentials.get("qfeeds", "api_key")
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             auth=("api_token", api_key),
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
             headers={"User-Agent": "threat-intel-mcp (kj299/threat-intel)"},
@@ -122,7 +133,7 @@ class QFeedsAdapter:
                         truncations.append(truncated)
                 except Exception as exc:
                     logger.warning(
-                        "Q-Feeds feed_type=%s fetch failed: %s", feed_type, exc
+                        "Q-Feeds feed_type=%s fetch failed: %s", feed_type, safe_reason(exc)
                     )
                     failed.append(feed_type)
                     last_exc = exc
@@ -196,14 +207,13 @@ class QFeedsAdapter:
                 return cached_iocs, None
 
         iocs: list[dict[str, Any]] = []
-        page = 1
         truncated: str | None = None
         # Totals across the whole paginated fetch; an empty final page is
         # normal termination, not a format break.
         seen = 0
         understood = 0
 
-        while True:
+        for page in range(1, MAX_PAGES + 1):
             if page > 1:
                 await asyncio.sleep(INTER_PAGE_DELAY_SECONDS)
 
@@ -249,7 +259,12 @@ class QFeedsAdapter:
 
             if len(lines) < PAGE_SIZE:
                 break
-            page += 1
+        else:
+            # Every page was full, the last one allowed included: there is more
+            # that this did not read. Partial, and not cached, like any other
+            # walk that stopped early.
+            truncated = capped_note(f"Q-Feeds {feed_type}", seen, MAX_PAGES)
+            logger.warning("Q-Feeds truncated: %s", truncated)
 
         guard_parsed(
             "Q-Feeds",

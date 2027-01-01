@@ -66,17 +66,30 @@ defect.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
-from ..audit import log_tool_call
+from ..audit import log_tool_call, safe_reason
+from ..indicator_values import valid_domain
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialProvider
-from .base import guard_parsed, read_json
+from ..sanitize import _clean_str
+from ..vault.base import CredentialProvider, header_credential
+from .base import (
+    CappedAsyncClient,
+    MAX_CACHED_LOOKUPS,
+    UpstreamError,
+    UpstreamFormatError,
+    guard_parsed,
+    read_json,
+    remember,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +123,18 @@ def _stat(stats: Any, key: str) -> int:
     """
     if not isinstance(stats, dict):
         return 0
-    value = stats.get(key)
-    return value if isinstance(value, int) else 0
+    return _count(stats.get(key)) or 0
+
+
+# No counter, reputation or AS number comes near this. A JSON integer has no
+# upper limit of its own, and one of a hundred thousand digits is a hundred
+# thousand characters in the tool result.
+_INT_LIMIT = 2**32
+
+
+def _count(value: Any) -> int | None:
+    """A whole number from 0 up to ``_INT_LIMIT``; None for anything else (a bool too)."""
+    return value if type(value) is int and 0 <= value < _INT_LIMIT else None
 
 
 def _epoch_to_rfc3339(raw: Any) -> str | None:
@@ -137,12 +160,12 @@ def _normalize_lookup(indicator: str, indicator_type: str, body: Any) -> dict[st
     detections is information the report can use.
     """
     if not isinstance(body, dict):
-        raise RuntimeError("VirusTotal response was not a JSON object")
+        raise UpstreamFormatError("VirusTotal response was not a JSON object")
     if "data" not in body:
-        raise RuntimeError("VirusTotal response missing 'data' object")
+        raise UpstreamFormatError("VirusTotal response missing 'data' object")
     data = body.get("data")
     if not isinstance(data, dict):
-        raise RuntimeError("VirusTotal 'data' was not an object")
+        raise UpstreamFormatError("VirusTotal 'data' was not an object")
 
     attributes = data.get("attributes")
     attributes = attributes if isinstance(attributes, dict) else {}
@@ -159,7 +182,7 @@ def _normalize_lookup(indicator: str, indicator_type: str, body: Any) -> dict[st
     }
 
     reputation = attributes.get("reputation")
-    if isinstance(reputation, int):
+    if type(reputation) is int and -_INT_LIMIT < reputation < _INT_LIMIT:
         record["reputation"] = reputation
 
     votes = attributes.get("total_votes")
@@ -173,18 +196,44 @@ def _normalize_lookup(indicator: str, indicator_type: str, body: Any) -> dict[st
     if analysed:
         record["last_analysis"] = analysed
 
-    # IP objects carry network ownership; domains do not. Copied verbatim, never
-    # inferred -- an attributed ASN that is wrong is worse than none.
-    for key, dst in (
-        ("as_owner", "as_owner"),
-        ("asn", "asn"),
-        ("country", "country"),
-    ):
-        value = attributes.get(key)
-        if isinstance(value, (str, int)) and value != "":
-            record[dst] = value
+    # IP objects carry network ownership; domains do not. Never inferred -- an
+    # attributed ASN that is wrong is worse than none -- and each held to what
+    # it is: this record passes through no ``finalize_iocs`` afterwards, so an
+    # owner name is cleaned and clipped here as a feed's free text is there,
+    # and a number or a country code that is not one is left out.
+    owner = attributes.get("as_owner")
+    if isinstance(owner, str) and (owner := _clean_str(owner, _MAX_OWNER)):
+        record["as_owner"] = owner
+    asn = attributes.get("asn")
+    if isinstance(asn, str) and re.fullmatch(r"[0-9]{1,10}", asn):
+        asn = int(asn)
+    if _count(asn) is not None:
+        record["asn"] = asn
+    country = attributes.get("country")
+    if isinstance(country, str) and re.fullmatch(r"[A-Za-z]{2}", country):
+        record["country"] = country
 
     return record
+
+
+_MAX_OWNER = 256
+
+
+def _is_indicator(value: str, indicator_type: str) -> bool:
+    """Whether ``value`` is written as the kind of indicator the caller named.
+
+    The value becomes a path segment of the request, which carries the key.
+    ``../users/me`` as an "ip" asked VirusTotal for the account behind the key;
+    a ``?`` or a ``#`` rewrote the rest of the address. An IP address or a
+    domain name holds none of those, so being one is the whole check.
+    """
+    if indicator_type == "ip":
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            return False
+        return "%" not in value  # a scoped address names an interface, not a host
+    return valid_domain(value)  # which an address is not: a name holds a letter
 
 
 class VirusTotalAdapter:
@@ -212,8 +261,8 @@ class VirusTotalAdapter:
         self._cache: dict[tuple[str, str], tuple[dict[str, Any], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        api_key = self._credentials.get("virustotal", "api_key")
-        return httpx.AsyncClient(
+        api_key = header_credential(self._credentials.get("virustotal", "api_key"), "virustotal", "api_key")
+        return CappedAsyncClient(
             headers={
                 "x-apikey": api_key,
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
@@ -263,6 +312,15 @@ class VirusTotalAdapter:
                 "handed a partial answer it believes is complete."
             )
 
+        # Before any lookup is spent: see `_is_indicator`.
+        wrong = [i for i in cleaned if not _is_indicator(i, indicator_type)]
+        if wrong:
+            kind = "an IP address" if indicator_type == "ip" else "a domain name"
+            raise ValueError(
+                f"{len(wrong)} of {len(cleaned)} indicators are not written as {kind}, "
+                f"the first: {wrong[0][:40]!r}. Nothing was looked up."
+            )
+
         t_start = time.monotonic()
         enrichments: list[dict[str, Any]] = []
         failed: list[str] = []
@@ -290,7 +348,9 @@ class VirusTotalAdapter:
                     last_error = exc
                     continue
                 enrichments.append(record)
-                self._cache[cache_key] = (record, time.monotonic() + CACHE_TTL_SECONDS)
+                remember(
+                    self._cache, cache_key, (record, time.monotonic() + CACHE_TTL_SECONDS), MAX_CACHED_LOOKUPS
+                )
 
         # Every lookup failing is a total failure, not a partial result: the
         # caller's breaker should see it rather than receive an empty success.
@@ -299,9 +359,11 @@ class VirusTotalAdapter:
         # rediscover what this function already knew -- and a malformed body
         # (a parse break) and a 503 (an outage) want different responses.
         if failed and not enrichments:
-            raise RuntimeError(
+            # By `safe_reason`, never by its own text: this message is kept, and
+            # an HTTP library's message carries the address it asked for.
+            raise UpstreamError(
                 f"every VirusTotal lookup failed ({len(failed)} indicators); "
-                f"last error: {type(last_error).__name__}: {last_error}"
+                f"last error: {safe_reason(last_error)}"
             )
 
         guard_parsed(
@@ -349,6 +411,8 @@ class VirusTotalAdapter:
         async with self._semaphore:
             if not first and self._rate_limit_delay > 0:
                 await asyncio.sleep(self._rate_limit_delay)
-            resp = await client.get(f"{_API_BASE}/{segment}/{indicator}")
+            # Already known to be an address or a name (`_is_indicator`); encoded
+            # all the same, keeping the colons an IPv6 address is written with.
+            resp = await client.get(f"{_API_BASE}/{segment}/{quote(indicator, safe=':')}")
             resp.raise_for_status()
             return _normalize_lookup(indicator, indicator_type, read_json(resp, "VirusTotal"))

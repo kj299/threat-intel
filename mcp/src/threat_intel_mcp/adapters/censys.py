@@ -35,7 +35,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, read_json
+from .base import CappedAsyncClient, FetchResult, capped_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ class CensysAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, api_id: str, api_secret: str) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             auth=(api_id, api_secret),  # HTTP Basic: API ID + secret
             headers={
                 "Accept": "application/json",

@@ -10,14 +10,19 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
-    # >=2.0: mcp 2.0.0 removed mcp.server.fastmcp, so server.py cannot
+    # 2.x: mcp 2.0.0 removed mcp.server.fastmcp, so server.py cannot
     # import on 1.x. constraints-dev.txt pins the exact version for CI,
     # but the floor is the consumer contract and must move too.
-    "mcp>=2.0",
+    # >=2.2: 2.0 and 2.1 have five published advisories (GHSA-qx49-fqc8-xw99,
+    # an OAuth client that sends credentials to a server the other side
+    # chose, is the worst); 2.2.0 is the first release without them.
+    "mcp>=2.2",
     "httpx>=0.27",
     "jsonschema>=4.23",
     "rfc3339-validator>=0.1",
-    "anyio>=4.4",
+    # >=4.14.2: earlier releases encode a TLS host name the old way, which
+    # lets a certificate for another name pass (GHSA-82r6-8w77-94w6).
+    "anyio>=4.14.2",
     "hvac>=2.0",
 ]
 
@@ -27,7 +32,7 @@ dependencies = [
 # pull a ZeroMQ binding. Installed by the operator who wires that transport.
 zmq = ["pyzmq>=26"]
 # Needed only to render a markdown report as an HTML page
-# (`python -m threat_intel_mcp.render report.md`). Imported lazily, so the server,
+# (`python -P -m threat_intel_mcp.render report.md`). Imported lazily, so the server,
 # the adapters and the executive renderer never load it.
 report = ["markdown-it-py>=3.0"]
 dev = [
@@ -38,11 +43,15 @@ dev = [
     # silently skipping — an importorskip that always skips is a test suite
     # reporting coverage it does not have.
     "pyzmq>=26",
-    "pytest>=8.0",
+    # >=9.0.3: earlier releases create their temporary directories unsafely
+    # (GHSA-6w46-j5rx-g56g).
+    "pytest>=9.0.3",
     "pytest-asyncio>=0.23",
     "pytest-httpx>=0.30",
     "pytest-mock>=3.14",
-    "vcrpy>=6.0",
+    # >=8.2.1: earlier releases load a cassette with a YAML loader that can
+    # run code (GHSA-rpj2-4hq8-938g), and this suite replays cassettes.
+    "vcrpy>=8.2.1",
     "jsonschema>=4.23",
     # Lint and coverage live here so `constraints-dev.txt` pins them too — CI
     # previously installed ruff unpinned, and a rule-set change in 0.16.0 broke

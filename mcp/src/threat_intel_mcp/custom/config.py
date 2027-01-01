@@ -34,13 +34,36 @@ from urllib.parse import urlsplit
 import jsonschema
 
 from ..secret_fields import SECRET_HEADERS
+from ..vault.base import header_value_problem
 
 ENV_VAR = "THREAT_INTEL_CUSTOM_FEEDS"
 MAX_FILE_BYTES = 1024 * 1024
 
-_SCHEMA: dict[str, Any] = json.loads(
+def _anchored(node: Any) -> Any:
+    """``node`` with each ``pattern`` that ends in ``$`` made to end at the very end.
+
+    The schema file is JSON Schema, where ``$`` is the end of the text. In Python
+    it is also the place before a final line break, so ``"Shodan\\n"`` passed
+    a pattern that allows no line break at all. The file stays as published; the
+    copy this package checks with says ``\\Z``.
+    """
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            ends = key == "pattern" and isinstance(value, str) and value.endswith("$")
+            if ends and not value.endswith(r"\$"):
+                out[key] = value[:-1] + r"\Z"
+            else:
+                out[key] = _anchored(value)
+        return out
+    if isinstance(node, list):
+        return [_anchored(item) for item in node]
+    return node
+
+
+_SCHEMA: dict[str, Any] = _anchored(json.loads(
     files(__package__).joinpath("custom_feeds.schema.json").read_text(encoding="utf-8")
-)
+))
 _file_validator = jsonschema.Draft7Validator(
     {**_SCHEMA, "properties": {**_SCHEMA["properties"], "feeds": {"type": "array", "maxItems": 50}}}
 )
@@ -214,6 +237,12 @@ def _field_problems(name: str, spec: Any, *, checked: bool) -> list[str]:
     return out
 
 
+_NOT_FOR_A_HEADER = (
+    "{} holds a character that an HTTP header cannot carry: one outside plain ASCII "
+    "(a curly quote, a dash that is not a hyphen, an accented letter), or a space at one end"
+)
+
+
 def _problems(feed: dict[str, Any]) -> list[str]:
     """What the schema cannot say: settings that depend on one another."""
     out: list[str] = []
@@ -237,6 +266,13 @@ def _problems(feed: dict[str, Any]) -> list[str]:
             out.append(f"headers.{name}: set by the program itself")
     if any(not value.isprintable() for value in feed.get("headers", {}).values()):
         out.append("headers: a value holds a line break or a control character")
+    elif any(header_value_problem(value) for value in feed.get("headers", {}).values()):
+        # Printable, and still not sendable: the HTTP library refuses it when
+        # the request is made, with an error that blames nobody in particular.
+        out.append(_NOT_FOR_A_HEADER.format("headers: a value"))
+    # The adapter trims the prefix and puts one space after it.
+    if auth.get("prefix", "").strip() and header_value_problem(auth["prefix"].strip()):
+        out.append(_NOT_FOR_A_HEADER.format("auth.prefix:"))
     for name in feed.get("params", {}):
         if _SECRET_NAME_RE.search(name):
             out.append(f"params.{name}: looks like a key; use auth")
@@ -307,6 +343,32 @@ def check_feed(feed: Any) -> list[str]:
     return _problems(feed)
 
 
+def _folded(name: str) -> str:
+    """A name as two of them are compared: runs of white space as one space, case ignored."""
+    return " ".join(name.split()).casefold()
+
+
+def from_environment() -> tuple[str | None, list[str]]:
+    """The settings file ``THREAT_INTEL_CUSTOM_FEEDS`` names, and why it is not read.
+
+    The name must be a full path. A relative one is read from wherever the server
+    was started, which for a server started by an editor is the project that is
+    open: a cloned repository carrying a ``feeds.json`` then added a feed with
+    it, the thing this module's first paragraph says cannot happen. A file given
+    on the command line is not held to this: the operator typed it where they
+    stand.
+    """
+    named = (os.environ.get(ENV_VAR) or "").strip()
+    if not named:
+        return None, []
+    if not os.path.isabs(os.path.expanduser(named)):
+        return None, [
+            f"{ENV_VAR}: must be the full path of the file, starting at the root of the disk "
+            "or at ~. A relative name is read from the directory the server was started in."
+        ]
+    return named, []
+
+
 def load(path: str | None, reserved_names: Iterable[str] = ()) -> tuple[list[dict[str, Any]], list[str]]:
     """The usable feeds in the file at ``path``, and what is wrong with the rest."""
     if not path or not path.strip():
@@ -327,7 +389,7 @@ def load(path: str | None, reserved_names: Iterable[str] = ()) -> tuple[list[dic
 
     feeds: list[dict[str, Any]] = []
     errors: list[str] = []
-    taken = {name.casefold() for name in reserved_names}
+    taken = {_folded(name) for name in reserved_names}
     ids: set[str] = set()
     for number, feed in enumerate(data["feeds"], 1):
         feed_id = feed.get("id") if isinstance(feed, dict) else None
@@ -335,14 +397,19 @@ def load(path: str | None, reserved_names: Iterable[str] = ()) -> tuple[list[dic
         label = feed_id if valid_id else f"feed {number}"
         problems = check_feed(feed)
         if not problems:
-            if feed["name"].casefold() in taken:
+            # The name is every record's ``source`` and the ledger's row, and the
+            # sanitiser trims it on the way out: so it is compared as it will be
+            # read, and one written with a space at either end is refused.
+            if feed["name"] != feed["name"].strip():
+                problems.append("name: must not begin or end with a space")
+            if _folded(feed["name"]) in taken:
                 problems.append("name: already in use by another feed")
             if feed["id"] in ids:
                 problems.append("id: already in use by another feed")
         if problems:
             errors += [f"{label}: {p}" for p in problems]
             continue
-        taken.add(feed["name"].casefold())
+        taken.add(_folded(feed["name"]))
         ids.add(feed["id"])
         if feed.get("enabled", True):
             feeds.append(feed)

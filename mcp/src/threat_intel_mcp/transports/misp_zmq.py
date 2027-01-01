@@ -47,6 +47,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from typing import Any
 
 from ..adapters.base import UpstreamFormatError, guard_parsed
@@ -65,6 +66,51 @@ INDICATOR_TOPICS = ("misp_json", "misp_json_attribute")
 # broken subscription look identical, and reporting a confident `0` from a
 # connection that never opened is exactly the failure that guard exists for.
 KEEPALIVE_TOPIC = "misp_json_self"
+
+# What one window may take in. The channel has no authentication, so whoever is
+# at the other end is the feed, and each of these is a limit on what that end
+# can make this process hold. A published MISP event can be large, so the frame
+# limit is high, and the others are set with that in mind.
+#
+# * ``MAX_FRAME_BYTES``: the socket refuses a larger frame and closes the
+#   connection. ZeroMQ does not reconnect after that, so the window ends there,
+#   and says so in ``partial_failure``.
+# * ``MAX_QUEUED_FRAMES``: how many frames ZeroMQ holds for this reader while it
+#   is busy with one. ZeroMQ's own default is 1,000, which at the frame limit is
+#   16 GB. Past this the publisher's side queues and then drops, as it does for
+#   any subscriber that falls behind.
+# * ``MAX_RECORDS`` and ``MAX_HELD_BYTES``: what is kept of a window. Only the
+#   fields ``_normalize`` reads are kept of each attribute (``_kept``), each cut
+#   to a length, and the window stops, and says so, at this many records or this
+#   much text. Forty frames under the frame limit, each one attribute with a
+#   15 MiB comment, used to leave 600 MiB held.
+#
+# What is not bounded by a number here: one frame while it is being parsed,
+# which takes several times its own size for that moment (the bytes, the text,
+# and the parsed objects), so at most a few times ``MAX_FRAME_BYTES``.
+#
+# Measured with a publisher in another process sending frames of 15 MiB as fast
+# as it could, as the peak resident size of the reading process above where it
+# began: 198 MiB (38 to 236) for 40 frames and the same for 120, which is the
+# queue, the frame in hand and its parse. For the 40 it was 1,038 MiB (37 to
+# 1,076) when the whole attribute was kept and the queue was ZeroMQ's own.
+MAX_FRAME_BYTES = 16 * 1024 * 1024
+MAX_QUEUED_FRAMES = 8
+MAX_RECORDS = 50_000
+MAX_HELD_BYTES = 32 * 1024 * 1024
+
+# The longest an attribute's fields are kept. A value past its limit is not cut
+# but left out, record and all: a clipped indicator is another indicator (R3).
+# The sanitiser drops a value over 2,048 characters after it has removed hidden
+# ones, so twice that loses nothing it would have kept.
+_MAX_VALUE_CHARS = 4096
+_MAX_COMMENT_CHARS = 200
+_MAX_CATEGORY_CHARS = 512
+_MAX_TYPE_CHARS = 64
+
+# How long a closed connection is given to start reconnecting before it is
+# taken as closed for good. ZeroMQ announces the retry in the same instant.
+_RECONNECT_GRACE_SECONDS = 0.25
 
 # MISP attribute type -> ioc_network type. MISP has ~100 attribute types; only
 # the network ones map. Anything absent is skipped rather than guessed, which is
@@ -146,6 +192,8 @@ class MISPZMQAdapter(ProtocolAdapter):
                 "'zmq' extra."
             ) from exc
 
+        from zmq.utils.monitor import parse_monitor_message  # noqa: PLC0415
+
         wanted = set(feed_types) if feed_types else set(self.topics)
         context = zmq.asyncio.Context.instance()
         socket = context.socket(zmq.SUB)
@@ -154,29 +202,114 @@ class MISPZMQAdapter(ProtocolAdapter):
         # keep-alive, and the keep-alive is how a quiet window is told apart
         # from a dead one.
         socket.setsockopt(zmq.SUBSCRIBE, b"")
+        # The channel has no authentication, so whoever is at the other end is
+        # the feed. A frame over the limit is refused by the socket itself,
+        # before any of it is held here, and no more than a few frames wait in
+        # the socket while this loop is busy with one (see the limits above).
+        socket.setsockopt(zmq.MAXMSGSIZE, MAX_FRAME_BYTES)
+        socket.setsockopt(zmq.RCVHWM, MAX_QUEUED_FRAMES)
+        # The socket refuses an over-size frame by closing the connection, and
+        # says nothing of it to its reader: the window just went quiet, with
+        # everything published afterwards missing and ``partial_failure`` empty.
+        # Its monitor does say so, as a disconnect that no retry follows. Seen
+        # on loopback with libzmq 4.3.5: a lost connection, a publisher that
+        # restarts and a peer that is not ZeroMQ at all are each followed by a
+        # retry in the same instant, and the over-size frame by nothing.
+        monitor = socket.get_monitor_socket(zmq.EVENT_DISCONNECTED | zmq.EVENT_CONNECT_RETRIED)
         raw: list[dict[str, Any]] = []
+        held = 0
         saw_any_frame = False
+        closed_for_good = False  # set by ``watch``
+
+        def take(frame: bytes) -> bool:
+            """Keep what one frame carries. True when a limit ends the window."""
+            nonlocal held, saw_any_frame
+            saw_any_frame = True
+            topic, payload = self._split_frame(frame)
+            if topic is None or topic == KEEPALIVE_TOPIC or topic not in wanted:
+                return False  # the keep-alive is liveness only; it carries no indicators
+            for record in self._records_from(topic, payload):
+                kept = _kept(record)
+                if kept is None:
+                    continue
+                # Partial, and said: the window was cut short by count or by size.
+                if len(raw) >= MAX_RECORDS:
+                    partial_failure.append(
+                        f"{self.name}: stopped at its limit of {MAX_RECORDS:,} records before "
+                        "the window ended; what was published after them was not read"
+                    )
+                    return True
+                size = _size(kept)
+                if held + size > MAX_HELD_BYTES:
+                    partial_failure.append(
+                        f"{self.name}: stopped at its limit of {MAX_HELD_BYTES // 1024 ** 2} MiB of "
+                        f"records, with {len(raw):,} read, before the window ended; what was "
+                        "published after them was not read"
+                    )
+                    return True
+                raw.append(kept)
+                held += size
+            return False
+
+        async def watch() -> None:
+            """Return once the connection has been closed and is not being reopened."""
+            nonlocal closed_for_good
+            while True:
+                event = parse_monitor_message(await monitor.recv_multipart())["event"]
+                if event != zmq.EVENT_DISCONNECTED:
+                    continue
+                closed_for_good = True
+                try:
+                    await asyncio.wait_for(monitor.recv_multipart(), timeout=_RECONNECT_GRACE_SECONDS)
+                except asyncio.TimeoutError:
+                    return
+                # A retry was announced: the publisher went away, and the
+                # socket is reconnecting as it does for any lost connection.
+                closed_for_good = False
+
+        watching = asyncio.ensure_future(watch())
+        receiving: asyncio.Future[bytes] | None = None
         try:
             socket.connect(self.endpoint)
-            deadline = asyncio.get_running_loop().time() + self.window_seconds
-            while True:
-                remaining = deadline - asyncio.get_running_loop().time()
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self.window_seconds
+            stopped = False
+            while not stopped:
+                remaining = deadline - loop.time()
                 if remaining <= 0:
                     break
-                try:
-                    frame = await asyncio.wait_for(socket.recv(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    break
-                saw_any_frame = True
-                topic, payload = self._split_frame(frame)
-                if topic is None:
-                    continue
-                if topic == KEEPALIVE_TOPIC:
-                    continue  # liveness only; carries no indicators
-                if topic not in wanted:
-                    continue
-                raw.extend(self._records_from(topic, payload))
+                receiving = asyncio.ensure_future(socket.recv())
+                done, _ = await asyncio.wait(
+                    {receiving, watching}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                )
+                if receiving not in done:
+                    break  # the window is over, or the connection is closed for good
+                stopped = take(receiving.result())
+
+            if receiving is not None and not receiving.done():
+                receiving.cancel()
+            if closed_for_good and not watching.done():
+                # The window ended inside the moment a reconnect is waited for.
+                await asyncio.wait({watching}, timeout=_RECONNECT_GRACE_SECONDS)
+            if watching.done():
+                watching.result()  # a monitor that failed is an error, not a quiet window
+                # What arrived before the connection closed has been read by
+                # now: a frame that is waiting answers ``recv`` at once, so the
+                # loop above took each one before it saw that the watch was
+                # over. Worded as what was seen. An over-size frame is the
+                # cause this was tested with; ZeroMQ gives the reason for none.
+                partial_failure.append(
+                    f"{self.name}: the socket closed the connection and did not reconnect, as it does "
+                    f"when it refuses a frame over its limit of {MAX_FRAME_BYTES // 1024 ** 2} MiB; the "
+                    "window ended early, and what was published after that was not read"
+                )
         finally:
+            if receiving is not None:
+                receiving.cancel()
+            watching.cancel()
+            await asyncio.gather(watching, return_exceptions=True)
+            socket.disable_monitor()
+            monitor.close(linger=0)
             socket.close(linger=0)
 
         # Connected but not one frame — not even the per-minute keep-alive —
@@ -199,17 +332,28 @@ class MISPZMQAdapter(ProtocolAdapter):
         frame is skipped, not raised on: one bad message must not abort a
         window that also carried good ones.
         """
+        # Split as bytes, which is the same place: no byte of a UTF-8 sequence is
+        # a space. Decoding the whole frame first and splitting the text held a
+        # large frame three times over (the bytes, the text, the text again).
+        head, _, body = frame.partition(b" ")
         try:
-            topic, _, body = frame.decode("utf-8").partition(" ")
+            topic = head.decode("utf-8")
         except UnicodeDecodeError:
             logger.warning("MISP ZMQ: undecodable frame skipped")
             return None, None
         if not body:
             return None, None
+        # ValueError covers a body that is not JSON, one that is not UTF-8 and
+        # a number too long to read; RecursionError is what JSON nested a
+        # hundred thousand deep raises, and it is not a ValueError: it used to
+        # end the whole window.
         try:
             return topic, json.loads(body)
-        except json.JSONDecodeError:
-            logger.warning("MISP ZMQ: unparseable JSON on topic %s", topic)
+        except UnicodeDecodeError:
+            logger.warning("MISP ZMQ: undecodable frame skipped")
+            return None, None
+        except (ValueError, RecursionError):
+            logger.warning("MISP ZMQ: unparseable JSON on topic %r", topic[:64])
             return None, None
 
     def _records_from(self, topic: str, payload: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -244,25 +388,12 @@ class MISPZMQAdapter(ProtocolAdapter):
         * ``deleted`` attributes are published on the same channel and must not
           be re-emitted as live indicators.
         """
-        if not isinstance(raw, dict):
+        kept = _kept(raw)
+        if kept is None:
             return None
-        if str(raw.get("deleted", "0")) in ("1", "True", "true"):
-            return None
-        if str(raw.get("to_ids", "0")) not in ("1", "True", "true"):
-            return None
-
-        ioc_type = _TYPE_MAP.get(str(raw.get("type", "")).lower())
-        value = raw.get("value") or raw.get("value1")
-        if not ioc_type or not value:
-            return None
-
-        # Composite types carry "value1|value2"; the network half is value1.
-        if "|" in str(raw.get("type", "")) and raw.get("value1"):
-            value = raw["value1"]
-
         ioc: dict[str, Any] = {
-            "type": ioc_type,
-            "value": str(value),
+            "type": _TYPE_MAP[kept["type"].lower()],
+            "value": kept["value"],
             # MISP publishes no confidence score. "Medium" is the honest floor
             # for an analyst-curated, to_ids-flagged attribute — claiming High
             # would assert a judgement the feed never made.
@@ -270,11 +401,59 @@ class MISPZMQAdapter(ProtocolAdapter):
             "source": self.name,
             "action": "alert",
         }
-        if comment := raw.get("comment"):
-            ioc["associated_threat"] = str(comment)[:200]
-        if category := raw.get("category"):
-            ioc["tags"] = [str(category)]
+        if "comment" in kept:
+            ioc["associated_threat"] = kept["comment"]
+        if "category" in kept:
+            ioc["tags"] = [kept["category"]]
         return ioc
+
+
+def _flag(value: Any) -> bool:
+    """MISP's way of writing yes: the string ``"1"``, and at times a real true."""
+    return isinstance(value, (str, int)) and str(value) in ("1", "True", "true")
+
+
+def _short(value: Any, limit: int) -> str | None:
+    """A piece of text cut to ``limit``; None for anything that is not text, or is empty."""
+    return (value[:limit] or None) if isinstance(value, str) else None
+
+
+def _kept(raw: Any) -> dict[str, Any] | None:
+    """What of one MISP attribute an indicator is made from, or None when none is.
+
+    This is all a window keeps of an attribute (``_collect``) and all
+    ``_normalize`` reads, so the two cannot come apart; what it returns reads
+    the same when it is passed through again. Every field is cut to a length,
+    except the value: one that is too long, or is not text or a number, yields
+    no indicator at all, because a clipped value is another indicator (R3).
+    """
+    if not isinstance(raw, dict):
+        return None
+    if _flag(raw.get("deleted", "0")) or not _flag(raw.get("to_ids", "0")):
+        return None
+    kind = raw.get("type")
+    if not isinstance(kind, str) or kind.lower() not in _TYPE_MAP:
+        return None
+    value = raw.get("value") or raw.get("value1")
+    # Composite types carry "value1|value2"; the network half is value1.
+    if "|" in kind and raw.get("value1"):
+        value = raw["value1"]
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)) or not value:
+        return None
+    value = str(value)
+    if len(value) > _MAX_VALUE_CHARS:
+        return None
+    kept = {"type": kind[:_MAX_TYPE_CHARS], "to_ids": "1", "value": value}
+    if comment := _short(raw.get("comment"), _MAX_COMMENT_CHARS):
+        kept["comment"] = comment
+    if category := _short(raw.get("category"), _MAX_CATEGORY_CHARS):
+        kept["category"] = category
+    return kept
+
+
+def _size(kept: dict[str, Any]) -> int:
+    """The bytes one kept attribute takes: the record and each of its texts."""
+    return sys.getsizeof(kept) + sum(sys.getsizeof(text) for text in kept.values())
 
 
 def parse_frames(frames: list[bytes]) -> list[dict[str, Any]]:

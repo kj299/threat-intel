@@ -27,6 +27,7 @@ with a multi-hour TTL keeps repeated report generations cheap.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -36,7 +37,7 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vulns import VulnFetchResult
-from .base import guard_parsed, read_json
+from .base import CappedAsyncClient, UpstreamFormatError, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,10 @@ DEFAULT_FEED_TYPES = list(FEED_TYPES.keys())
 # The catalog changes at most a few times a day; cache for 6 hours.
 CACHE_TTL_SECONDS = 21600
 _CACHE_KEY = "cisa_kev"
+
+# A catalogue version as CISA writes one: 2026.07.01. The mirror's is quoted in
+# the coverage note, so it is held to digits and dots.
+_VERSION_RE = re.compile(r"[0-9][0-9.]{0,19}")
 
 
 def _date_to_rfc3339(raw: Any) -> str | None:
@@ -139,7 +144,7 @@ class CISAKEVAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], float, list[str]]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "Accept": "application/json",
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
@@ -194,11 +199,13 @@ class CISAKEVAdapter:
                     resp = await client.get(_MIRROR_URL)
                     resp.raise_for_status()
                     body = read_json(resp, "CISA KEV")
-                    self._validate_mirror(body)
+                    version, released = self._validate_mirror(body)
+                    # Written from what `_validate_mirror` checked and returned,
+                    # never from the body: this note is printed in the ledger.
                     notes = [
                         f"Primary CISA KEV unavailable ({reason}); used official mirror "
-                        f"{_MIRROR_URL}; catalogVersion={body['catalogVersion']}; "
-                        f"dateReleased={body['dateReleased']}; count={body['count']}; "
+                        f"{_MIRROR_URL}; catalogVersion={version}; "
+                        f"dateReleased={released}; count={body['count']}; "
                         f"fetched_at={datetime.now(timezone.utc).isoformat()}. "
                         "Mirror lag unverified; release age is not proof of stale data "
                         "or no activity. Cached results retain this original fetch time."
@@ -228,24 +235,32 @@ class CISAKEVAdapter:
         )
 
     @staticmethod
-    def _validate_mirror(body: Any) -> None:
-        """Require provenance and a complete envelope before using a mirror."""
+    def _validate_mirror(body: Any) -> tuple[str, str]:
+        """Require provenance and a complete envelope before using a mirror.
+
+        Returns the catalogue version and the release time as they may be
+        quoted: the version held to the digits and dots CISA writes
+        (``2026.07.01``), the time as parsed rather than as sent.
+        """
         if not isinstance(body, dict):
-            raise RuntimeError("CISA KEV mirror is not an object")
+            raise UpstreamFormatError("CISA KEV mirror is not an object")
         version = body.get("catalogVersion")
         released = body.get("dateReleased")
         if not isinstance(version, str) or not version.strip():
-            raise RuntimeError("CISA KEV mirror missing catalogVersion")
+            raise UpstreamFormatError("CISA KEV mirror missing catalogVersion")
+        if not _VERSION_RE.fullmatch(version):
+            raise UpstreamFormatError("CISA KEV mirror catalogVersion is not a version")
         try:
             dt = datetime.fromisoformat(released.replace("Z", "+00:00"))
             if dt.tzinfo is None or dt > datetime.now(timezone.utc):
                 raise ValueError("invalid release time")
         except (AttributeError, TypeError, ValueError) as exc:
-            raise RuntimeError("CISA KEV mirror invalid dateReleased") from exc
+            raise UpstreamFormatError("CISA KEV mirror invalid dateReleased") from exc
         entries = body.get("vulnerabilities")
         if (not isinstance(entries, list) or type(body.get("count")) is not int
                 or body["count"] != len(entries)):
-            raise RuntimeError("CISA KEV mirror count/envelope mismatch")
+            raise UpstreamFormatError("CISA KEV mirror count/envelope mismatch")
+        return version, dt.isoformat()
 
     def _parse_catalog(self, body: Any) -> list[dict[str, Any]]:
         """Parse the KEV JSON body into vuln records.
@@ -256,10 +271,10 @@ class CISAKEVAdapter:
         the client, and degrades everything else to an "unverified" ledger entry.
         """
         if not isinstance(body, dict):
-            raise RuntimeError("CISA KEV response was not a JSON object")
+            raise UpstreamFormatError("CISA KEV response was not a JSON object")
         entries = body.get("vulnerabilities")
         if not isinstance(entries, list):
-            raise RuntimeError("CISA KEV response missing 'vulnerabilities' list")
+            raise UpstreamFormatError("CISA KEV response missing 'vulnerabilities' list")
         vulns = [
             normalized
             for entry in entries

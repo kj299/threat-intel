@@ -59,9 +59,9 @@ import httpx
 
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialProvider
+from ..vault.base import CredentialProvider, header_credential
 from ..vulns import VulnFetchResult
-from .base import capped_note, guard_parsed, read_json
+from .base import CappedAsyncClient, UpstreamFormatError, capped_note, guard_parsed, read_json
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +234,7 @@ class VulnCheckAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, token: str) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "Accept": "application/json",
                 "Authorization": f"Bearer {token}",
@@ -275,7 +275,7 @@ class VulnCheckAdapter:
         else:
             # Raises CredentialNotFoundError when unset -- a config error the
             # server degrades non-retryably, per the adapters/base.py taxonomy.
-            token = self._credentials.get("vulncheck", "api_key")
+            token = header_credential(self._credentials.get("vulncheck", "api_key"), "vulncheck", "api_key")
             vulns, notes = await self._fetch_all_pages(token)
             self._cache[_CACHE_KEY] = (vulns, notes, now + CACHE_TTL_SECONDS)
 
@@ -367,13 +367,13 @@ class VulnCheckAdapter:
         "unverified" ledger entry (see ``adapters/base.py``).
         """
         if not isinstance(body, dict):
-            raise RuntimeError("VulnCheck response was not a JSON object")
+            raise UpstreamFormatError("VulnCheck response was not a JSON object")
         # Presence check, not truthiness: `{"data": []}` is a real empty result,
         # while a body with no `data` key is one we failed to recognise.
         if "data" not in body:
-            raise RuntimeError("VulnCheck response missing 'data' key")
+            raise UpstreamFormatError("VulnCheck response missing 'data' key")
         entries = body.get("data")
         if not isinstance(entries, list):
-            raise RuntimeError("VulnCheck 'data' was not a list")
+            raise UpstreamFormatError("VulnCheck 'data' was not a list")
         meta = body.get("_meta")
         return entries, meta if isinstance(meta, dict) else {}

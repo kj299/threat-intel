@@ -35,7 +35,15 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, parse_time_range, read_json
+from .base import (
+    CappedAsyncClient,
+    FetchResult,
+    capped_note,
+    guard_parsed,
+    parse_time_range,
+    read_json,
+    remember,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +68,15 @@ def _confidence(raw: Any) -> str:
 
 
 def _epoch_ms_to_rfc3339(ms: Any) -> str | None:
+    # Every way a number that is no time can fail: not a number, too many
+    # digits, infinite, or past the last year a date can hold.
     try:
         seconds = int(ms) / 1000.0
-    except (TypeError, ValueError):
+        if seconds <= 0:
+            return None
+        return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
-    if seconds <= 0:
-        return None
-    return datetime.fromtimestamp(seconds, tz=timezone.utc).isoformat()
 
 
 def _last_updated_from(window: timedelta) -> int:
@@ -132,7 +142,7 @@ class Intel471Adapter:
         self._cache: dict[timedelta, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, email: str, api_key: str) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             auth=(email, api_key),  # HTTP Basic: email as login, API key as password
             headers={
                 "Accept": "application/json",
@@ -256,6 +266,6 @@ class Intel471Adapter:
             items_understood=understood,
         )
 
-        self._cache[window] = (iocs, notes, now + CACHE_TTL_SECONDS)
+        remember(self._cache, window, (iocs, notes, now + CACHE_TTL_SECONDS))
         logger.info("Intel 471 cached: records=%d", len(iocs))
         return iocs, notes

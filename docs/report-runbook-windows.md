@@ -147,7 +147,7 @@ python -m pip install -e ".\mcp[dev]" -c mcp\constraints-dev.txt
 **The quotes around `".\mcp[dev]"` are required.** Unquoted, PowerShell treats
 `[dev]` as a wildcard character class and the path silently fails to match.
 
-`-c mcp\constraints-dev.txt` installs the exact pinned dependency set CI uses.
+`-c mcp\constraints-dev.txt` installs the same pinned versions CI uses; CI goes one step further and installs them by digest from `mcp\requirements-locked.txt`.
 Omit it only if you are deliberately testing against newer dependencies.
 
 Sanity check the install:
@@ -221,7 +221,7 @@ claude --plugin-dir .        # run from the repository root
 
 That single flag loads both halves: the `cyber-threat-intel` skill *and* the
 `threat-intel` MCP server, which the plugin manifest launches as
-`python -m threat_intel_mcp`. Approve the server when prompted.
+`python -P -m threat_intel_mcp`. Approve the server when prompted.
 
 > **`/cyber-threat-intel` does not exist in a plain clone.** Claude Code
 > discovers skills from `~/.claude/skills/`, `.claude/skills/`, and installed
@@ -241,20 +241,23 @@ Inside the session, confirm the server connected:
 ### If you would rather register the server persistently
 
 ```powershell
-claude mcp add threat-intel -- python -m threat_intel_mcp
+claude mcp add threat-intel -- python -P -m threat_intel_mcp
 claude mcp list      # expect the `threat-intel` entry to show Connected
 ```
 
-Use `python -m threat_intel_mcp`, **not** the bare `threat-intel-mcp` command.
+Use `python -P -m threat_intel_mcp`, **not** the bare `threat-intel-mcp` command.
 The console script only resolves when the interpreter's scripts directory is on
 `PATH`; the module form resolves through the interpreter and works wherever the
-package is importable. If you registered it outside the activated venv, point at
+package is installed. Keep the `-P`: without it Python puts the folder the
+session was opened in first on its import path, so a `threat_intel_mcp.py` or a
+look-alike package folder in a cloned repository would run in place of the
+installed server, with your feed keys. If you registered it outside the activated venv, point at
 that interpreter explicitly so the server starts in the environment the package
 is installed in:
 
 ```powershell
 $venvPython = (Resolve-Path .\.venv\Scripts\python.exe).Path
-claude mcp add threat-intel -- $venvPython -m threat_intel_mcp
+claude mcp add threat-intel -- $venvPython -P -m threat_intel_mcp
 ```
 
 Registering persistently means the server launches on every future session in
@@ -337,8 +340,8 @@ Every row here was observed on a real Windows 11 host during #76.
 | `py : The term 'py' is not recognized` | No Python launcher; Store Python does not install it | Use `python -m venv .venv` |
 | `Activate.ps1 ... is not recognized` | The venv was never created, because the previous command failed | Re-run Step 2 and check for `(.venv)` in the prompt |
 | `Defaulting to user installation because normal site-packages is not writeable` | Installing outside a venv | Activate the venv first (Step 2) |
-| `WARNING: The script threat-intel-mcp.exe is installed in '...' which is not on PATH` | Store Python's user scripts directory is not on `PATH` | Harmless inside a venv. Otherwise register with `python -m threat_intel_mcp` |
-| `threat-intel: × Failed to connect` | Registered the bare command name, which the host cannot resolve | `claude mcp remove threat-intel`, then re-add with `-- python -m threat_intel_mcp` |
+| `WARNING: The script threat-intel-mcp.exe is installed in '...' which is not on PATH` | Store Python's user scripts directory is not on `PATH` | Harmless inside a venv. Otherwise register with `python -P -m threat_intel_mcp` |
+| `threat-intel: × Failed to connect` | Registered the bare command name, which the host cannot resolve | `claude mcp remove threat-intel`, then re-add with `-- python -P -m threat_intel_mcp` |
 | `The term '/cyber-threat-intel' is not recognized` | Typed at the PowerShell prompt | It is a slash command *inside* an interactive `claude` session |
 | `Unknown command: /cyber-threat-intel` | Repo not loaded as a plugin | Start with `claude --plugin-dir .` from the repository root |
 | `SyntaxError: invalid non-printable character U+FEFF` | `Set-Content` wrote a UTF-8 BOM | Add `-Encoding ASCII` |

@@ -162,7 +162,9 @@ async def test_transient_failure_surfaces_after_retries_exhausted():
     )
 
     assert a.calls == 2  # retries=1 → 2 attempts
-    assert result["sources_degraded"][0]["error"] == "RuntimeError: timeout"
+    # The class and not the message: a message this package did not write may
+    # quote a key or a response (tests/test_credential_hygiene.py).
+    assert result["sources_degraded"][0]["error"] == "RuntimeError"
     assert result["record_count"] == 0
 
 
@@ -190,8 +192,7 @@ def _http_error_with_key_in_url():
 @pytest.mark.asyncio
 async def test_degraded_reason_never_carries_a_query_string_key(caplog):
     # Shodan and Pulsedive authenticate with ?key=; httpx embeds the full URL in
-    # its error message, so the reason must be redacted before it is logged or
-    # returned.
+    # its error message, so the reason is the status code and nothing else of it.
     a = StubAdapter("Shodan", 2, raises=_http_error_with_key_in_url())
     with caplog.at_level("WARNING"):
         result = await fan_out(
@@ -199,7 +200,6 @@ async def test_degraded_reason_never_carries_a_query_string_key(caplog):
         )
 
     error = result["sources_degraded"][0]["error"]
-    assert error.startswith("HTTPStatusError: ")
+    assert error == "HTTPStatusError: HTTP 401"
     assert "SECRETKEY123456" not in error
-    assert "key=[REDACTED]" in error
     assert "SECRETKEY123456" not in caplog.text

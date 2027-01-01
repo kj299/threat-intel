@@ -136,7 +136,7 @@ executive overview from a single run, leave it at the technical value and set th
 `executive_overview` input: `off` (default, unchanged), `attached` (the rendered dashboard
 opens the technical report), or `separate` (a companion
 `report-output/<date>-threat-intel-executive.html`, produced by
-[`python -m threat_intel_mcp.render`](../mcp/README.md)).
+[`python -P -m threat_intel_mcp.render`](../mcp/README.md)).
 
 The overview is a *projection* of the same validated output object, not a second document —
 so it can contain no finding the report does not, both artifacts carry the same

@@ -77,6 +77,8 @@ grep -r "\[.*\](.*\.md)" *.md skills/ | grep -i CHANGELOG
 # Both should return lowercase filenames: contributing.md, changelog.md
 ```
 
+A document that shows how to start the server, the renderer or the custom-feed command shows the launch with `-P` (`python -P -m threat_intel_mcp`). `mcp/tests/test_entrypoint.py` fails on any maintained file that shows one without it: without the flag Python puts the folder it is started in first on its import path.
+
 **If you edited `SKILL.md`:**
 - Frontmatter must remain valid YAML between `---` fences with `name: cyber-threat-intel` and a `description` ≤1024 chars
 - Body should stay under 500 lines (offload detail to `references/`); CI enforces both
@@ -90,6 +92,9 @@ grep -r "\[.*\](.*\.md)" *.md skills/ | grep -i CHANGELOG
 **If you added a script to the skill, a skill, or an MCP server, or changed the server's launch line:**
 `scripts/check_agent_startup.py` refuses anything of this kind that `scripts/agent-startup-allow.json` does not list, so change the allow file in the same pull request, where a reviewer sees it.
 
+**If you changed `mcp/constraints-dev.txt`:**
+Run `python mcp/scripts/lock_requirements.py` (standard library; it asks PyPI for the digests) and commit `mcp/requirements-locked.txt` with it. Every workflow installs from the locked file by digest, and `mcp/tests/test_locked_requirements.py` fails when the two files disagree. Read the diff first: a digest that changes for a version that did not is a replaced file.
+
 **If you bumped the version:**
 The version string lives in six places. CI fails if they disagree. Bump all six together (source of truth: `skills/cyber-threat-intel/spec.yaml` -> `skill.version`):
 
@@ -101,6 +106,9 @@ The version string lives in six places. CI fails if they disagree. Bump all six 
 6. `docs/index.md` -> the `**Version:**` stamp
 
 Also update by hand: the `# Version:` comment on line 3 of `spec.yaml`, which nothing checks, and a new `metadata.version_history` entry, which a test asks for.
+
+**If you added or changed a workflow:**
+Tests hold every workflow file to four rules. Each job has `timeout-minutes`. No `run:` script holds a `${{ ... }}` expression: the runner pastes it in before bash reads the line, so whatever it holds is shell. A value goes in through `env:`, and a dispatch input is checked before use. An alarm issue is found by a label and the workflow's own account, never by its title, which anyone can type. And the only installs are the two commands at the head of `mcp/requirements-locked.txt`. See `mcp/tests/test_report_workflow.py` and `mcp/tests/test_locked_requirements.py`.
 
 
 **If you added or removed a persona:**

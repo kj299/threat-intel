@@ -35,13 +35,21 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A clone with its history, one `git log` and a few API calls. 10 ends a
+    # clone that hangs without waiting for GitHub's six-hour default.
+    timeout-minutes: 10
     env:
       MAX_AGE_DAYS: 10
-      GH_TOKEN: ${{ github.token }}
+      # The alarm issue is found by this label and by nothing else. A title can
+      # be typed by anyone who can open an issue; a label can be set only by
+      # someone with triage rights on the repository.
+      ALARM_LABEL: report-staleness-alarm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # need full history for the last reports/ commit date
+          # Nothing here pushes or fetches again, and the token can write issues.
+          persist-credentials: false
 
       - name: Alarm if reports/ is stale
         run: |
@@ -62,13 +70,25 @@ jobs:
 
           This does not show that reports have stopped: \`reports/\` is a frozen eval corpus that no run commits to, so this alarm fires whenever it is dispatched. Whether reports are being delivered is what the report-delivery workflow checks. See \`docs/report-runbook.md\`.
 
+          The workflow finds this issue by the \`${ALARM_LABEL}\` label, so keep the label on it.
+
           _Opened automatically by the report-staleness workflow._"
-          # Title-based dedupe: bump the existing open alarm instead of stacking new ones.
-          existing=$(gh issue list --state open --search "Report pipeline stale in:title" --json number --jq '.[0].number' || true)
-          if [ -n "${existing:-}" ] && [ "${existing}" != "null" ]; then
+          # The alarm is the open issue that carries the label AND was opened by
+          # this workflow's own account. It used to be the first open issue with
+          # "Report pipeline stale" in its title, and anyone can open an issue
+          # with that title: the workflow then commented there. A label cannot
+          # be set by an outside account, and the author is checked as well, so
+          # an outsider's issue is left alone even if someone labels it by
+          # mistake.
+          gh label create "$ALARM_LABEL" --force --color B60205 \
+            --description "Alarm opened by the report-staleness workflow, which finds it by this label"
+          existing=$(gh api "repos/${GH_REPO}/issues?state=open&labels=${ALARM_LABEL}&per_page=100" \
+            --jq 'map(select(.pull_request == null and .user.type == "Bot" and .user.login == "github-actions[bot]")) | (.[0].number // empty)' || true)
+          if [[ "${existing:-}" =~ ^[0-9]+$ ]]; then
             gh issue comment "$existing" --body "Still stale: ${age_days} days since the last report (checked $(date -u +%F))."
           else
-            gh issue create --title "$title" --body "$body"
+            gh issue create --title "$title" --label "$ALARM_LABEL" --body "$body"
           fi
         env:
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

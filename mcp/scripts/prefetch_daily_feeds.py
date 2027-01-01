@@ -20,9 +20,12 @@ def encode(payload):
     raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     # Include escaped forms and short values too: fail closed rather than risk
     # exporting a credential. Never print a response/exception before scanning.
+    # Each value as it stands, and without the white space around it: a key
+    # saved with a line break after it is used, and so quoted, without it.
     for value in prefetch_feeds._credential_values().values():
-        if value in raw or json.dumps(value, ensure_ascii=False)[1:-1] in raw:
-            raise ValueError("Credential detected; artifact withheld")
+        for form in {value, value.strip()} - {""}:
+            if form in raw or json.dumps(form, ensure_ascii=False)[1:-1] in raw:
+                raise ValueError("Credential detected; artifact withheld")
     if len(raw.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Artifact exceeds 128 MiB; no truncated success exported")
     return raw

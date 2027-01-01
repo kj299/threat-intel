@@ -132,3 +132,210 @@ def test_the_prompt_names_every_section_of_the_prefetched_payload():
     assert len(prompts) == 1
     missing = {name for name in sections if name not in prompts[0]}
     assert not missing, f"the prompt never mentions: {sorted(missing)}"
+
+
+# ─── Every workflow: what a script may be built from, and how long a job runs ──
+#
+# Three shapes that were each found in more than one workflow, so they are held
+# across all of them (and the example workflow in docs/) rather than where they
+# were first seen.
+
+_REPO = _WORKFLOW.parents[2]
+_ALL_WORKFLOWS = sorted((_REPO / ".github" / "workflows").glob("*.y*ml")) + sorted(
+    (_REPO / "docs" / "examples").glob("*.y*ml")
+)
+
+
+def _scripts(path: pathlib.Path) -> list[tuple[str, str, str]]:
+    """(job, step, script) for every ``run:`` block of one workflow."""
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}
+    return [
+        (job_name, str(step.get("name") or step.get("id") or "unnamed step"), step["run"])
+        for job_name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "run" in step
+    ]
+
+
+def test_there_are_workflows_to_check():
+    """Non-vacuity for the three tests below: a glob that matched nothing would
+    pass all of them."""
+    assert _WORKFLOW in _ALL_WORKFLOWS
+    assert sum(len(_scripts(path)) for path in _ALL_WORKFLOWS) > 10
+
+
+def test_no_script_has_an_expression_pasted_into_it():
+    """``${{ ... }}`` inside ``run:`` is replaced before the shell reads the
+    line, so whatever it holds is shell. ``record-cassettes.yml`` and the
+    prefetch step here pasted dispatch inputs in that way: a feed name or a time
+    range holding ``$(...)`` ran in the step that holds every feed key. A value
+    goes in through ``env:`` and is read as ``"$NAME"``."""
+    pasted = [
+        f"{path.name}: {job} / {step}"
+        for path in _ALL_WORKFLOWS
+        for job, step, script in _scripts(path)
+        if "${{" in script
+    ]
+    assert pasted == []
+
+
+def test_every_job_has_a_time_limit():
+    """A job with no ``timeout-minutes`` runs for six hours before GitHub stops
+    it. Several of these hold every feed key while they run."""
+    unlimited = [
+        f"{path.name}: {name}"
+        for path in _ALL_WORKFLOWS
+        for name, job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).items()
+        if not isinstance(job.get("timeout-minutes"), int)
+    ]
+    assert unlimited == []
+
+
+def test_no_alarm_issue_is_looked_up_by_its_title():
+    """Anyone can open an issue with any title. The two alarm workflows found
+    "their" issue by a title search, then commented on it, and one closed it.
+    They find it by a label and by its author now."""
+    by_title = [
+        f"{path.name}: {job} / {step}"
+        for path in _ALL_WORKFLOWS
+        for job, step, script in _scripts(path)
+        if re.search(r"in:title|--search\b", script)
+    ]
+    assert by_title == []
+
+
+# --- the agent's reach, and where its report is judged (2027-01-01) ------------------------
+
+
+def _agent_step(jobs: dict) -> dict:
+    _, job = _agent_job(jobs)
+    return next(step for step in job["steps"] if "claude-code-action" in str(step.get("uses", "")))
+
+
+def _tool_lists(jobs: dict) -> tuple[list[str], list[str]]:
+    """The agent's allowed and denied tool rules, as the command line carries them."""
+    words = shlex.split(_agent_step(jobs)["with"]["claude_args"])
+    allowed = words[words.index("--allowedTools") + 1].split(",")
+    denied = words[words.index("--disallowedTools") + 1].split(",")
+    return allowed, denied
+
+
+def test_the_agent_has_no_shell_and_no_network_tool(jobs):
+    """REGRESSION: the agent was allowed ``Bash``. It reads feed text anyone who can get
+    a record into a feed can write, while the model credential sits in its process
+    environment; a shell reads ``/proc/<pid>/environ`` and sends it anywhere."""
+    allowed, denied = _tool_lists(jobs)
+
+    assert not [rule for rule in allowed if re.match(r"(?i)(bash|webfetch|websearch|task|agent|mcp__)", rule)]
+    # A bare name in the deny list takes the tool out of the model's context; merely leaving
+    # it off the allowed list would hold only for as long as the action denies what no rule covers.
+    assert {"Bash", "WebFetch", "WebSearch"} <= set(denied)
+    # Both lead to the process's own environment, and a deny rule is applied to Grep and Glob too.
+    assert {"Read(//proc/**)", "Read(//dev/**)"} <= set(denied)
+
+
+def test_the_agent_may_write_under_report_output_only(jobs):
+    """REGRESSION: ``Write`` and ``Edit`` were allowed everywhere, so the checkout the
+    report was then judged in was the agent's to rewrite. An ``Edit`` rule is the one that
+    covers the Write tool; a bare ``Write`` or ``Edit`` would allow every path again."""
+    allowed, _ = _tool_lists(jobs)
+    writes = [rule for rule in allowed if re.match(r"(?i)(edit|write|multiedit|notebookedit)", rule)]
+
+    assert writes == ["Edit(report-output/**)"]
+    assert set(allowed) - set(writes) == {"Read", "Grep", "Glob"}
+
+
+def test_the_agent_step_strips_credentials_from_anything_it_starts(jobs):
+    assert _agent_step(jobs).get("env") == {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+
+
+def test_the_agent_job_installs_and_runs_nothing_of_its_own(jobs):
+    """With no shell the agent runs no Python, so the job that holds the model credential
+    installs no package at all and does not run the checks on its own output."""
+    _, job = _agent_job(jobs)
+    scripts = "\n".join(_runs(job))
+
+    assert "pip" not in scripts and "evals/run.py" not in scripts
+    assert not [step for step in job["steps"] if "setup-python" in str(step.get("uses", ""))]
+
+
+def test_the_report_is_judged_in_a_job_the_agent_never_touched(jobs):
+    """REGRESSION: ``evals/run.py --files`` ran as the last step of the agent's job, in
+    the agent's checkout. Steps share a machine and jobs do not."""
+    agent_name, _ = _agent_job(jobs)
+    judges = [name for name, job in jobs.items() if any("evals/run.py" in run for run in _runs(job))]
+    assert judges == ["verify"]
+
+    verify = jobs["verify"]
+    assert verify["needs"] == agent_name
+    # It must run when the agent's job failed after uploading a report, and an `if:` replaces
+    # the wait-for-success that `needs:` implies, so both halves are written out.
+    assert verify["if"].startswith("always() && ") and "needs.generate.result != 'skipped'" in verify["if"]
+    assert verify.get("permissions") == {"contents": "read"}
+
+    uses = [str(step.get("uses", "")) for step in verify["steps"]]
+    assert uses[0].startswith("actions/checkout@"), "verify must start from its own checkout"
+    assert not [name for name in uses if "claude-code-action" in name]
+    assert [step["with"]["name"] for step in verify["steps"] if "download-artifact" in str(step.get("uses", ""))] == [
+        "threat-intel-report"
+    ]
+
+    # It holds no credential: nothing in it is read from the secrets context.
+    text = yaml.safe_dump(verify)
+    assert "secrets" not in text.lower() and "github.token" not in text
+
+    # The invariants are the LAST thing it does, after the report is published.
+    names = [step.get("name") for step in verify["steps"]]
+    assert names.index("Publish the report to the run summary and job log") < len(names) - 1
+    assert "evals/run.py --files" in _runs(verify)[-1]
+
+
+def test_the_persona_is_one_of_the_skills_personas_and_is_checked_before_the_agent(jobs):
+    """REGRESSION: ``persona`` was a free-text input pasted into the agent's prompt."""
+    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    # PyYAML reads the key `on` as the boolean True.
+    persona = workflow[True]["workflow_dispatch"]["inputs"]["persona"]
+    spec = yaml.safe_load(
+        (_WORKFLOW.parents[2] / "skills" / "cyber-threat-intel" / "spec.yaml").read_text(encoding="utf-8")
+    )
+
+    assert persona["type"] == "choice"
+    assert persona["options"] == [key for key in spec["persona_profiles"] if key != "description"]
+
+    _, job = _agent_job(jobs)
+    names = [step.get("name") for step in job["steps"]]
+    check = job["steps"][names.index("Note the date and check the persona")]
+    assert names.index("Note the date and check the persona") < names.index("Generate the report")
+    listed = re.search(r'case "\$PERSONA" in\s+([a-z_|]+)\) ;;', check["run"]).group(1).split("|")
+    assert listed == persona["options"]
+    # The agent has no shell to ask for the date, so the same step hands it over.
+    assert "steps.today.outputs.date" in _agent_step(jobs)["with"]["prompt"]
+
+
+def test_the_counts_the_agent_cannot_make_without_a_shell_are_made_for_it(jobs):
+    """The agent has no shell to count with, so the prefetch job counts and hands the counts
+    over with the feed file. A step that never ran, or a file that never travelled, would
+    leave the prompt pointing at nothing."""
+    prefetch = jobs["prefetch"]
+    scripts = _runs(prefetch)
+    fetch = next(at for at, run in enumerate(scripts) if "prefetch_feeds.py" in run)
+    count = next(at for at, run in enumerate(scripts) if "digest_feeds.py" in run)
+
+    assert fetch < count
+    assert _argv(scripts[count]) == [
+        "python",
+        "scripts/digest_feeds.py",
+        "$RUNNER_TEMP/feed-data.json",
+        "--out",
+        "$RUNNER_TEMP/feed-digest.json",
+    ]
+
+    uploads = [step["with"] for step in prefetch["steps"] if "upload-artifact" in str(step.get("uses", ""))]
+    assert len(uploads) == 1 and uploads[0]["name"] == "feed-data"
+    assert [line.rsplit("/", 1)[-1] for line in uploads[0]["path"].splitlines()] == [
+        "feed-data.json",
+        "feed-digest.json",
+    ]
+
+    prompt = _agent_step(jobs)["with"]["prompt"]
+    assert "feeds/feed-digest.json" in prompt and "feed-data.json is right" in prompt

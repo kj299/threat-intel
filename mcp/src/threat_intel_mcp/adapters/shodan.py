@@ -38,7 +38,15 @@ import httpx
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import FetchResult, capped_note, guard_parsed, read_json
+from .base import (
+    CappedAsyncClient,
+    FetchResult,
+    capped_note,
+    check_status,
+    get_hiding_address,
+    guard_parsed,
+    read_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,7 +141,7 @@ class ShodanAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "Accept": "application/json",
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
@@ -254,11 +262,15 @@ class ShodanAdapter:
                 query,
                 page,
             )
-            resp = await client.get(
+            # The key rides in the address, so neither a failed request nor a
+            # failing status may carry the address out of here.
+            resp = await get_hiding_address(
+                client,
+                "Shodan",
                 _SEARCH_URL,
                 params={"key": api_key, "query": query, "page": page},
             )
-            resp.raise_for_status()
+            check_status(resp, "Shodan")
             body = read_json(resp, "Shodan")
             envelope_found = envelope_found or "matches" in body
             matches = body.get("matches") or []

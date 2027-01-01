@@ -40,9 +40,17 @@ import httpx
 
 from ..audit import log_tool_call
 from ..netpolicy import egress_event_hooks
-from ..vault.base import CredentialNotFoundError, CredentialProvider
+from ..vault.base import CredentialNotFoundError, CredentialProvider, header_credential
 from ..vulns import VulnFetchResult
-from .base import capped_note, guard_parsed, parse_time_range, read_json
+from .base import (
+    CappedAsyncClient,
+    UpstreamFormatError,
+    capped_note,
+    guard_parsed,
+    parse_time_range,
+    read_json,
+    remember,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +252,7 @@ class NVDAdapter:
         not-found key falls back to unauthenticated access.
         """
         try:
-            return self._credentials.get("nvd", "api_key")
+            return header_credential(self._credentials.get("nvd", "api_key"), "nvd", "api_key")
         except CredentialNotFoundError:
             return None
 
@@ -255,7 +263,7 @@ class NVDAdapter:
         }
         if api_key:
             headers["apiKey"] = api_key
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers=headers,
             timeout=httpx.Timeout(connect=10.0, read=120.0, write=10.0, pool=5.0),
             event_hooks=egress_event_hooks("services.nvd.nist.gov"),
@@ -295,7 +303,7 @@ class NVDAdapter:
         else:
             api_key = self._api_key()
             vulns, capped = await self._fetch_window(api_key, days)
-            self._cache[cache_key] = (vulns, capped, now + CACHE_TTL_SECONDS)
+            remember(self._cache, cache_key, (vulns, capped, now + CACHE_TTL_SECONDS))
 
         notes = list(capped)
         if asked > days:
@@ -362,7 +370,7 @@ class NVDAdapter:
                     # Not "no more results" — the response did not carry the
                     # field at all. Breaking here silently returned whatever had
                     # accumulated, so a renamed key looked like an empty window.
-                    raise RuntimeError(
+                    raise UpstreamFormatError(
                         "NVD response missing 'vulnerabilities' list. The API "
                         "shape has probably changed upstream. Refusing to "
                         "report this as the end of the result set."

@@ -264,3 +264,346 @@ async def test_quiet_window_returns_zero_without_raising():
         publisher.close(linger=0)
     assert result.record_count == 0
     assert result.partial_failure == []
+
+
+# ─── Bounds on what one publisher can make this process hold (2027-01-01) ────
+#
+# MISP's ZeroMQ channel has no authentication: whoever can reach the endpoint's
+# other side is the feed. A frame of deeply nested JSON raised RecursionError,
+# which is not the error the parser caught, so one frame ended the window; the
+# socket took a frame of any size; and a window kept every record it was sent.
+
+
+def test_a_deeply_nested_frame_is_skipped_like_any_other_bad_frame():
+    nested = b"misp_json_attribute " + b"[" * 100_000 + b"]" * 100_000
+    good = frame("misp_json_attribute", {"Attribute": attribute()})
+
+    assert len(parse_frames([nested, good])) == 1
+
+
+def test_a_frame_with_a_number_too_long_to_read_is_skipped():
+    digits = b"misp_json_attribute {\"Attribute\": " + b"9" * 10_000 + b"}"
+    good = frame("misp_json_attribute", {"Attribute": attribute()})
+
+    assert len(parse_frames([digits, good])) == 1
+
+
+async def _publish_once(adapter_kwargs: dict, frames: list[bytes]):
+    context = zmq.asyncio.Context.instance()
+    publisher = context.socket(zmq.PUB)
+    port = publisher.bind_to_random_port("tcp://127.0.0.1")
+    adapter = MISPZMQAdapter(endpoint=f"tcp://127.0.0.1:{port}", **adapter_kwargs)
+
+    async def publish() -> None:
+        await asyncio.sleep(0.4)  # PUB/SUB drops what is sent before the subscriber attaches
+        for item in frames:
+            await publisher.send(item)
+            await asyncio.sleep(0.05)
+
+    try:
+        task = asyncio.create_task(publish())
+        result = await adapter.fetch(time_range="7d")
+        await task
+    finally:
+        publisher.close(linger=0)
+    return result
+
+
+@pytest.mark.asyncio
+async def test_a_frame_over_the_size_limit_is_not_received(monkeypatch):
+    from threat_intel_mcp.transports import misp_zmq
+
+    monkeypatch.setattr(misp_zmq, "MAX_FRAME_BYTES", 4096, raising=False)
+    big = frame("misp_json_attribute", {"Attribute": attribute(comment="x" * 20_000)})
+
+    result = await _publish_once({"window_seconds": 1.2}, [big])
+
+    assert result.record_count == 0
+
+
+def _named(n: int) -> bytes:
+    return frame("misp_json_attribute", {"Attribute": attribute(value=f"host-{n}.example.invalid")})
+
+
+@pytest.mark.asyncio
+async def test_a_frame_over_the_size_limit_ends_the_window_and_the_result_says_so(monkeypatch):
+    """REGRESSION: the socket refuses an over-size frame by closing the
+    connection, and ZeroMQ does not reconnect after that. The window went
+    quiet: one record, ``partial_failure`` empty, and twenty frames published
+    over the next ten seconds never seen. The reader cannot get them back, so
+    it says what happened and stops waiting."""
+    from threat_intel_mcp.transports import misp_zmq
+
+    monkeypatch.setattr(misp_zmq, "MAX_FRAME_BYTES", 4096, raising=False)
+    big = frame("misp_json_attribute", {"Attribute": attribute(comment="x" * 20_000)})
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    result = await _publish_once({"window_seconds": 6.0}, [_named(1), big, _named(2), _named(3)])
+
+    assert [ioc["value"] for ioc in result.iocs] == ["host-1.example.invalid"], "what came before it is kept"
+    [note] = result.partial_failure
+    assert "closed the connection and did not reconnect" in note
+    assert "refuses a frame over its limit of 0 MiB" in note
+    assert "ended early" in note and "not read" in note
+    assert loop.time() - started < 4.0, "a window that can receive nothing more is not waited out"
+
+
+@pytest.mark.asyncio
+async def test_a_publisher_that_goes_away_and_comes_back_is_not_called_a_refused_frame():
+    """Non-vacuity for the test above. A lost connection closes it too, and
+    ZeroMQ reconnects: the window goes on, and nothing is said of a frame."""
+    context = zmq.asyncio.Context.instance()
+    publisher = context.socket(zmq.PUB)
+    port = publisher.bind_to_random_port("tcp://127.0.0.1")
+    adapter = MISPZMQAdapter(endpoint=f"tcp://127.0.0.1:{port}", window_seconds=3.0)
+    sockets = [publisher]
+
+    async def publish() -> None:
+        await asyncio.sleep(0.4)
+        await sockets[0].send(_named(1))
+        await asyncio.sleep(0.2)
+        sockets[0].close(linger=0)
+        await asyncio.sleep(0.2)
+        again = context.socket(zmq.PUB)
+        again.bind(f"tcp://127.0.0.1:{port}")
+        sockets[0] = again
+        await asyncio.sleep(1.0)  # the subscriber retries every 100 ms, then subscribes again
+        await again.send(_named(2))
+
+    try:
+        task = asyncio.create_task(publish())
+        result = await adapter.fetch(time_range="7d")
+        await task
+    finally:
+        sockets[0].close(linger=0)
+
+    assert sorted(ioc["value"] for ioc in result.iocs) == ["host-1.example.invalid", "host-2.example.invalid"]
+    assert result.partial_failure == []
+
+
+@pytest.mark.asyncio
+async def test_a_peer_that_is_not_zeromq_is_not_called_a_refused_frame_either():
+    """The other disconnect that must not be mistaken for it. A peer that
+    fails the handshake is closed and retried, over and over: that is a window
+    in which nothing arrived, as before, and no frame was refused."""
+    async def not_zeromq(reader, writer):
+        writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n" * 4)
+        await writer.drain()
+        await asyncio.sleep(0.5)
+        writer.close()
+
+    server = await asyncio.start_server(not_zeromq, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        result = await MISPZMQAdapter(endpoint=f"tcp://127.0.0.1:{port}", window_seconds=2.0).fetch(time_range="7d")
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert result.record_count == 0 and result.partial_failure == []
+
+
+@pytest.mark.asyncio
+async def test_a_window_keeps_only_what_an_indicator_is_made_from():
+    """REGRESSION: forty frames under the frame limit, each one attribute with
+    a 15 MiB comment, left 600 MiB held: the window kept every attribute whole
+    and ``_normalize`` then read 200 characters of each comment."""
+    context = zmq.asyncio.Context.instance()
+    publisher = context.socket(zmq.PUB)
+    port = publisher.bind_to_random_port("tcp://127.0.0.1")
+    adapter = MISPZMQAdapter(endpoint=f"tcp://127.0.0.1:{port}", window_seconds=1.5)
+    frames = [
+        frame("misp_json_attribute", {"Attribute": attribute(
+            value=f"host-{n}.example.invalid", comment="c" * 300_000, uuid="u" * 100_000, extra=["e" * 1000] * 100,
+        )})
+        for n in range(6)
+    ]
+
+    async def publish() -> None:
+        await asyncio.sleep(0.4)
+        for item in frames:
+            await publisher.send(item)
+            await asyncio.sleep(0.05)
+
+    try:
+        task = asyncio.create_task(publish())
+        raw = await adapter._collect(time_range="7d", feed_types=None, partial_failure=[])
+        await task
+    finally:
+        publisher.close(linger=0)
+
+    assert len(raw) == 6
+    held = sum(len(json.dumps(record)) for record in raw)
+    assert held < 6 * 600, f"{held:,} characters kept of six attributes"
+    # And what is kept is what the indicator needs, no more.
+    [ioc] = [adapter._normalize(record) for record in raw[:1]]
+    assert ioc["value"] == "host-0.example.invalid" and ioc["associated_threat"] == "c" * 200
+    assert ioc["tags"] == ["Network activity"]
+
+
+@pytest.mark.asyncio
+async def test_a_window_stops_at_its_size_limit_and_says_so(monkeypatch):
+    from threat_intel_mcp.transports import misp_zmq
+
+    monkeypatch.setattr(misp_zmq, "MAX_HELD_BYTES", 4000, raising=False)
+    event = {"Event": {"Attribute": [attribute(value=f"host-{n}.example.invalid") for n in range(50)]}}
+
+    result = await _publish_once({"window_seconds": 1.2}, [frame("misp_json", event)] * 2)
+
+    assert 0 < result.record_count < 50
+    [note] = result.partial_failure
+    assert "MiB of records" in note and f"with {result.record_count:,} read" in note
+
+
+@pytest.mark.asyncio
+async def test_the_socket_is_told_both_of_its_limits(monkeypatch):
+    """How many frames ZeroMQ queues for a busy reader is its own setting, with
+    a default of 1,000: at the frame limit that is 16 GB held on the reader's
+    behalf, whatever the reader itself keeps."""
+    from threat_intel_mcp.transports import misp_zmq
+
+    seen = {}
+    real = zmq.asyncio.Socket.setsockopt
+
+    def spy(self, option, value):
+        if self.type == zmq.SUB:
+            seen[option] = value
+        return real(self, option, value)
+
+    monkeypatch.setattr(zmq.asyncio.Socket, "setsockopt", spy)
+
+    await _publish_once({"window_seconds": 0.6}, [])
+
+    assert seen[zmq.MAXMSGSIZE] == misp_zmq.MAX_FRAME_BYTES == 16 * 1024 * 1024
+    assert seen[zmq.RCVHWM] == misp_zmq.MAX_QUEUED_FRAMES <= 8
+
+
+def test_a_value_too_long_to_keep_is_left_out_and_never_clipped():
+    """A clipped value is another indicator (R3)."""
+    from threat_intel_mcp.transports import misp_zmq
+
+    long = "a" * (misp_zmq._MAX_VALUE_CHARS + 1) + ".example.invalid"
+    frames = [
+        frame("misp_json_attribute", {"Attribute": attribute(type="url", value="https://" + long, value1="https://" + long)}),
+        frame("misp_json_attribute", {"Attribute": attribute()}),
+    ]
+
+    assert [ioc["value"] for ioc in parse_frames(frames)] == ["example-indicator.invalid"]
+
+
+@pytest.mark.parametrize("value", [["198.18.0.1"], {"ip": "198.18.0.1"}, True])
+def test_a_value_that_is_not_text_is_no_indicator(value):
+    frames = [frame("misp_json_attribute", {"Attribute": attribute(type="user-agent", value=value, value1="")})]
+
+    assert parse_frames(frames) == []
+
+
+def test_what_is_kept_of_an_attribute_reads_the_same_when_kept_again():
+    from threat_intel_mcp.transports import misp_zmq
+
+    original = attribute(type="ip-dst|port", value="198.18.0.1|443", value1="198.18.0.1", value2="443",
+                         comment="c" * 500, category="Network activity")
+    kept = misp_zmq._kept(original)
+
+    assert kept == {"type": "ip-dst|port", "to_ids": "1", "value": "198.18.0.1",
+                    "comment": "c" * 200, "category": "Network activity"}
+    assert misp_zmq._kept(kept) == kept
+    adapter = MISPZMQAdapter(endpoint="tcp://recorded.invalid:50000")
+    assert adapter._normalize(kept) == adapter._normalize(original)
+    # A comment or a category that is not text is left out, and the indicator stays.
+    assert misp_zmq._kept({**original, "comment": 7, "category": ["x"]}) == {
+        "type": "ip-dst|port", "to_ids": "1", "value": "198.18.0.1"
+    }
+    # And what is not an attribute at all is no indicator.
+    assert misp_zmq._kept("not an attribute") is None and misp_zmq._kept(None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_frame_refused_as_the_window_ends_is_still_reported(monkeypatch):
+    """The refusal is known a moment after the connection closes: the time a
+    reconnect would take to be announced. A window that ended inside that
+    moment returned before the answer was in, with no note at all. The moment
+    is made long here, so that the window always ends inside it."""
+    from threat_intel_mcp.transports import misp_zmq
+
+    monkeypatch.setattr(misp_zmq, "MAX_FRAME_BYTES", 4096, raising=False)
+    monkeypatch.setattr(misp_zmq, "_RECONNECT_GRACE_SECONDS", 2.0)
+    big = frame("misp_json_attribute", {"Attribute": attribute(comment="x" * 20_000)})
+
+    result = await _publish_once({"window_seconds": 1.5}, [_named(1), big])
+
+    assert [ioc["value"] for ioc in result.iocs] == ["host-1.example.invalid"]
+    [note] = result.partial_failure
+    assert "closed the connection and did not reconnect" in note
+
+
+@pytest.mark.parametrize(
+    ("body", "logged"),
+    [
+        (b'{"Attribute": {"value": "\xff\xfe"}}', "undecodable frame skipped"),
+        (b"{not json", "unparseable JSON on topic 'misp_json_attribute'"),
+    ],
+    ids=["not-utf-8", "not-json"],
+)
+def test_a_frame_whose_body_cannot_be_read_is_skipped_and_the_log_says_which(body, logged, caplog):
+    """The frame is split as bytes and its body is read as bytes, so a body
+    that is not UTF-8 is found by the JSON reader and no longer by a decode of
+    the whole frame. Either way it is one bad frame, and the window goes on."""
+    with caplog.at_level("WARNING", logger="threat_intel_mcp.transports.misp_zmq"):
+        assert MISPZMQAdapter._split_frame(b"misp_json_attribute " + body) == (None, None)
+
+    assert [record.getMessage() for record in caplog.records] == [f"MISP ZMQ: {logged}"]
+
+
+@pytest.mark.asyncio
+async def test_a_frame_under_the_size_limit_is_received(monkeypatch):
+    """Non-vacuity for the test above: the same frame, under the limit."""
+    from threat_intel_mcp.transports import misp_zmq
+
+    monkeypatch.setattr(misp_zmq, "MAX_FRAME_BYTES", 64 * 1024, raising=False)
+    big = frame("misp_json_attribute", {"Attribute": attribute(comment="x" * 20_000)})
+
+    result = await _publish_once({"window_seconds": 1.2}, [big])
+
+    assert result.record_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_window_stops_at_its_record_limit_and_says_so(monkeypatch):
+    from threat_intel_mcp.transports import misp_zmq
+
+    monkeypatch.setattr(misp_zmq, "MAX_RECORDS", 5, raising=False)
+    event = {"Event": {"Attribute": [attribute(value=f"host-{n}.example.invalid") for n in range(50)]}}
+
+    result = await _publish_once({"window_seconds": 1.2}, [frame("misp_json", event)] * 3)
+
+    assert result.record_count == 5
+    [note] = result.partial_failure
+    assert "limit of 5 records" in note
+
+
+def test_a_topic_is_logged_as_a_repr_and_cut():
+    """The topic is the publisher's text and the line is a WARNING. Written as
+    it came, a topic with a line break in it started a log line of its own, and
+    there was no end to how long it could be."""
+    import logging
+
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    logger = logging.getLogger("threat_intel_mcp.transports.misp_zmq")
+    handler = _Keep(level=logging.WARNING)
+    logger.addHandler(handler)
+    try:
+        topic = "misp_json\n::error::forged" + "A" * 500
+        assert MISPZMQAdapter._split_frame(topic.encode() + b" {not json") == (None, None)
+    finally:
+        logger.removeHandler(handler)
+
+    [line] = [record.getMessage() for record in records]
+    assert "\n" not in line and "\\n::error::forged" in line
+    assert line.count("A") == 64 - len("misp_json\n::error::forged")

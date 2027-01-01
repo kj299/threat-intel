@@ -1,6 +1,6 @@
 """Render a threat-intel markdown report as one self-contained HTML page.
 
-    python -m threat_intel_mcp.render report.md -o report.html --label "Live feeds"
+    python -P -m threat_intel_mcp.render report.md -o report.html --label "Live feeds"
 
 The skill's scheduled run publishes its report as markdown to a job log, which is
 a poor way to read a week of intelligence. This turns that markdown into a page
@@ -93,7 +93,19 @@ _CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-act
 
 
 def _is_allowed_link(url: str) -> bool:
-    return bool(_ALLOWED_LINK.match(url.strip()))
+    """Whether a link target may be a link: in-page, mailto, or a web address with a host.
+
+    The scheme alone used to decide it, so ``https:///evil.example/x`` was
+    written as a link. It has no host, which left it the one link on the page
+    with no ``data-host``: the reader was shown nothing of where it led, and
+    browsers disagree about where that is.
+    """
+    url = url.strip()
+    if not _ALLOWED_LINK.match(url):
+        return False
+    if url.startswith("#") or url[:7].lower() == "mailto:":
+        return True
+    return bool(_display_host(url))
 
 
 def _display_host(href: str) -> str:
@@ -195,8 +207,16 @@ def _decorate(body: str) -> tuple[str, list[tuple[str, str]]]:
     # Only inside table cells, and the label text is always kept, so priority is
     # never encoded by colour alone. `P2-HIGH` and a bare `P2` both qualify; the
     # lookarounds keep `TOP1` and `P1x` from being mistaken for one.
+    #
+    # Only in the TEXT of a cell, never inside a tag. Run over the cell's HTML as
+    # a whole, the pattern also matched `(P1` in a link's address and `P3` in its
+    # title, and wrote a <span> into the middle of the attribute.
     def cell(match: re.Match) -> str:
-        return re.sub(r"(^|[\s>(])(P([1-5])(?:-[A-Z]+)?)(?![\w-])", chip, match.group(0))
+        pieces = re.split(r"(<[^>]*>)", match.group(0))  # text at even places, tags at odd
+        pieces[::2] = [
+            re.sub(r"(^|[\s>(])(P([1-5])(?:-[A-Z]+)?)(?![\w-])", chip, text) for text in pieces[::2]
+        ]
+        return "".join(pieces)
 
     return re.sub(r"<td>.*?</td>", cell, body, flags=re.S), toc
 

@@ -1,7 +1,7 @@
 import logging
 import os
 
-from .base import CredentialNotFoundError
+from .base import CredentialNotFoundError, clean_credential
 
 logger = logging.getLogger(__name__)
 
@@ -41,13 +41,15 @@ class EnvCredentialProvider:
         # ledger would have told the reader those feeds had upstream errors.
         # Misreporting *why* a source is unverified is the kind of quiet
         # dishonesty the whole ledger exists to prevent.
-        # `.strip()` only to TEST it -- the value returned is never altered, since
-        # a real credential may legitimately contain spaces (ANY.RUN's is the
-        # full `API-Key <token>` header). A whitespace-only value is a paste
-        # error and produces the same misleading HTTPStatusError.
+        # A whitespace-only value is a paste error and produces the same
+        # misleading HTTPStatusError.
         if not value or not value.strip():
             raise CredentialNotFoundError(
                 f"Credential not found. Expected environment variable {env_var!r} "
                 f"to be set. Set it with: export {env_var}=<your-key>"
             )
-        return value
+        # White space AROUND the value is removed, and a value that still holds
+        # a line break or another unsendable character is refused (see
+        # `clean_credential`). White space INSIDE it is kept: a real credential
+        # may contain spaces (ANY.RUN's is the full `API-Key <token>` header).
+        return clean_credential(value, f"environment variable {env_var!r}")

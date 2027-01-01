@@ -103,7 +103,7 @@ threat-intel/
 +-- SECURITY.md                                       # how to report a vulnerability; what is already asserted in CI
 +-- reports/                                          # frozen eval corpus of 11 reports the honesty evals walk; never grows
 +-- .github/workflows/validate.yml                    # CI: layout + schema + parity checks
-+-- .github/workflows/scheduled-report.yml            # weekly report: prefetch (credentials) -> generate (agent, read-only)
++-- .github/workflows/scheduled-report.yml            # weekly report: prefetch (credentials) -> generate (agent, no shell) -> verify (publishes, checks)
 +-- .github/workflows/live-feed-check.yml             # weekly pytest -m live against the real feed endpoints
 +-- .github/workflows/report-staleness.yml            # manual-only staleness alarm (see docs/report-runbook.md)
 +-- .github/workflows/record-cassettes.yml            # records real feed responses into mcp/tests/cassettes/
@@ -154,11 +154,12 @@ threat-intel/
 +-- mcp/                                             # threat-intel-mcp server (v0.15.0)
     +-- pyproject.toml                               # package definition (threat-intel-mcp)
     +-- README.md                                    # server setup, adapters, credentials, tests
-    +-- constraints-dev.txt                          # pinned dev dependency set CI installs against
+    +-- constraints-dev.txt                          # pinned dev dependency set (versions)
+    +-- requirements-locked.txt                      # the same set with the digest of every file; what CI installs
     +-- .env.example                                 # every credential env var, with placeholders only
     +-- src/threat_intel_mcp/
     |   +-- server.py                                # MCPServer entry point (24 tools)
-    |   +-- __main__.py                              # python -m threat_intel_mcp entry point
+    |   +-- __main__.py                              # python -P -m threat_intel_mcp entry point
     |   +-- audit.py                                 # structured audit logging + secret redaction
     |   +-- fanout.py                                # fetch_all_iocs: concurrent multi-source IOC merge
     |   +-- vulns.py                                 # fetch_all_cves: CVE-keyed vuln validate/dedup/fan-out
@@ -197,7 +198,7 @@ threat-intel/
     |   +-- custom/                                  # the operator's own APIs, from a settings file (docs/add-your-own-api.md)
     |   |   +-- config.py                            # reads and checks the file; what a file can and cannot do
     |   |   +-- adapter.py                           # calls the API: sign-in, paging, field mapping, lookups
-    |   |   +-- __main__.py                          # python -m threat_intel_mcp.custom example | check | try
+    |   |   +-- __main__.py                          # python -P -m threat_intel_mcp.custom example | check | try
     |   |   +-- custom_feeds.schema.json             # the settings file's schema
     |   |   +-- custom_feeds.example.json            # one feed of each kind to start from
     |   +-- transports/
@@ -206,7 +207,7 @@ threat-intel/
     |   +-- render/
     |   |   +-- executive.py                         # enterprise_executive -> self-contained HTML
     |   |   +-- report.py                            # markdown threat-intel report -> self-contained HTML (untrusted input)
-    |   |   +-- __main__.py                          # python -m threat_intel_mcp.render
+    |   |   +-- __main__.py                          # python -P -m threat_intel_mcp.render
     |   +-- vault/
     |       +-- base.py                              # CredentialProvider protocol + error types
     |       +-- env.py                               # EnvCredentialProvider (env vars)
@@ -216,6 +217,8 @@ threat-intel/
     +-- scripts/
     |   +-- prefetch_threatfox.py                    # bounded ThreatFox-only daily data artifact
     |   +-- prefetch_feeds.py                        # the report path's fixed fetcher (holds credentials)
+    |   +-- digest_feeds.py                          # counts what the feed file holds, for a report agent with no shell
+    |   +-- lock_requirements.py                     # rewrites requirements-locked.txt from constraints-dev.txt (by hand)
     |   +-- prefetch_daily_feeds.py                  # manual-only all-feed 24h collector (daily-feeds-prefetch.yml)
     |   +-- record_cassettes.py                      # records real feed responses for offline replay
     +-- tests/                                       # unit + httpx-mock integration tests (no live network)
@@ -260,7 +263,7 @@ The `mcp/` directory contains `threat-intel-mcp`, an [MCP](https://modelcontextp
 
 **Have a paid API of your own?** Connect it with a settings file and no code: see [Add your own API](docs/add-your-own-api.md).
 
-Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and `python -m threat_intel_mcp.render`, which turns a report (markdown) or an executive overview (JSON) into one [self-contained HTML page](mcp/README.md#rendering-a-markdown-report).
+Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and `python -P -m threat_intel_mcp.render`, which turns a report (markdown) or an executive overview (JSON) into one [self-contained HTML page](mcp/README.md#rendering-a-markdown-report).
 
 ```bash
 cd mcp
@@ -280,7 +283,7 @@ export PULSEDIVE_API_KEY=...
 # Your own APIs, if you added any (docs/add-your-own-api.md):
 # export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json CUSTOM_<ID>_API_KEY=...
 # Several sources need no key at all — see "Nothing here needs a key to start" below
-python -m threat_intel_mcp   # stdio transport; wire into Claude Code via .mcp.json (below)
+python -P -m threat_intel_mcp   # stdio transport; -P keeps the folder you are in off the import path
 ```
 
 Configure in Claude Code (`claude mcp add -s project` writes this to the project's `.mcp.json`; the plugin manifest registers the same server automatically):
@@ -290,7 +293,7 @@ Configure in Claude Code (`claude mcp add -s project` writes this to the project
   "mcpServers": {
     "threat-intel": {
       "command": "python",
-      "args": ["-m", "threat_intel_mcp"],
+      "args": ["-P", "-m", "threat_intel_mcp"],
       "env": {
         "QFEEDS_API_KEY": "your-qfeeds-key",
         "ABUSEIPDB_API_KEY": "your-abuseipdb-key",
@@ -326,10 +329,10 @@ There are **three kinds of credential**, and they do not go in the same place:
 | | What | Where it goes |
 |---|---|---|
 | **Feed keys** | The 15 adapter credentials (`NVD_API_KEY`, `VULNCHECK_API_KEY`, `ABUSECH_AUTH_KEY`, `PULSEDIVE_API_KEY`, …) | Locally, your environment; in a fork, repository secrets — read by `record-cassettes`, `live-feed-check`, `scheduled-report`'s `prefetch` job, `daily-feeds-prefetch` (manual-only) and, for `ABUSECH_AUTH_KEY` alone, `threatfox-prefetch` |
-| **Keys for APIs you add** | `CUSTOM_<ID>_API_KEY` and the like; `python -m threat_intel_mcp.custom check` names them ([guide](docs/add-your-own-api.md)) | Locally only: your environment or Vault. No workflow reads them |
+| **Keys for APIs you add** | `CUSTOM_<ID>_API_KEY` and the like; `python -P -m threat_intel_mcp.custom check` names them ([guide](docs/add-your-own-api.md)) | Locally only: your environment or Vault. No workflow reads them |
 | **Model credential** | `CLAUDE_CODE_OAUTH_TOKEN` *or* `ANTHROPIC_API_KEY` — only if you run the report workflow | Your fork's secrets for `scheduled-report` |
 
-**Never put a feed key in the agent's job** — CI fails the PR if you do. `scheduled-report.yml` runs an agent whose job is reading untrusted feed content and whose output is published, so any credential in its environment is reachable by a prompt injection and can leave in the published report. That is why the credentials sit in a *separate `prefetch` job* which runs a fixed script and hands the agent a data file: jobs get separate runners, so the agent's machine never holds a key. Same secrets, categorically different blast radius.
+**Never put a feed key in the agent's job** — CI fails the PR if you do. `scheduled-report.yml` runs an agent whose job is reading untrusted feed content and whose output is published, so any credential in its environment is reachable by a prompt injection and can leave in the published report. That is why the credentials sit in a *separate `prefetch` job* which runs a fixed script and hands the agent a data file: jobs get separate runners, so the agent's machine never holds a key. Same secrets, categorically different blast radius. The model credential cannot be moved out the same way, because the agent's own process needs it: so that agent has no shell and may write under `report-output/` only, and a third job, `verify`, publishes and checks the report on a machine the agent never touched.
 
 ### Which context reads which keys
 

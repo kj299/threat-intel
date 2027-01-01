@@ -34,19 +34,24 @@ from urllib.parse import quote, urljoin
 import httpx
 
 from ..adapters.base import (
+    ACCEPT_ENCODING,
     AccountLimitError,
+    ContentEncodingError,
     FetchResult,
+    ResponseTooLargeError,
     UpstreamFormatError,
     capped_note,
     parse_time_range,
+    read_capped,
+    remember,
 )
 from ..audit import log_tool_call, register_secret
 from ..indicator_values import valid_domain, valid_value
 from ..netpolicy import egress_event_hooks
 from ..sanitize import sanitize_ioc
 from ..stix_patterns import extract_network_iocs
-from ..vault.base import CredentialError, CredentialProvider
-from ..vulns import VulnFetchResult
+from ..vault.base import CredentialError, CredentialProvider, header_value_problem, unsendable
+from ..vulns import VulnFetchResult, clean_cvss_version
 from .config import CREDENTIAL_KEYS, credential_name, origin
 
 logger = logging.getLogger(__name__)
@@ -61,6 +66,8 @@ _MAX_LIST = 32
 
 _SKIP = object()  # the vendor's record was read, and the settings say to leave it out
 _MISSING = object()
+# The ways of signing in that put the stored key in a request header.
+_KEY_IN_A_HEADER = ("bearer", "header")
 
 
 class CustomFeedError(RuntimeError):
@@ -289,6 +296,8 @@ def _to_cves(cfg: dict[str, Any], record: Any) -> list[dict[str, Any]] | object 
             value = _number(value)
             if value is not None and not 0 <= value <= 10:
                 value = None
+        elif name == "cvss_version":
+            value = clean_cvss_version(_text(value))
         else:
             value = _text(value)
             if name in ("tlp", "cvss_severity"):
@@ -317,12 +326,21 @@ class _Api:
         for key in CREDENTIAL_KEYS[self.cfg["auth"]["type"]]:
             value = self._credentials.get(credential_name(self.cfg["id"]), key)
             register_secret(value)
-            if not value.isprintable() or value != value.strip():
+            if unsendable(value) is not None or value != value.strip():
                 # Usually a line break pasted along with the key. The HTTP
-                # library would refuse it with a message that quotes it.
+                # library would refuse it with a message that quotes it. A tab
+                # or a no-break space inside a password is the password.
                 raise CredentialError(
-                    f"{self.cfg['name']}: the stored {key} holds a line break, a control "
-                    "character or a space at one end"
+                    f"{self.cfg['name']}: the stored {key} holds a line break, a control or "
+                    "invisible character, or a space at one end"
+                )
+            if key == "api_key" and self.cfg["auth"]["type"] in _KEY_IN_A_HEADER and header_value_problem(value):
+                # A curly quote or an ellipsis pasted along with the key. The
+                # HTTP library refuses it with a ``ValueError`` of its own,
+                # which a tool would show the caller as the caller's mistake.
+                raise CredentialError(
+                    f"{self.cfg['name']}: the stored {key} holds a character that an HTTP header "
+                    "cannot carry, such as a curly quote, an ellipsis or an accented letter"
                 )
             out[key] = value
         return out
@@ -334,10 +352,17 @@ class _Api:
         """
         urls = [self.cfg["url"], self.cfg["auth"].get("token_url", self.cfg["url"])]
         return httpx.AsyncClient(
-            headers={"Accept": "application/json", "User-Agent": "threat-intel-mcp"},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "threat-intel-mcp",
+                # All that ``_read`` decodes; ``httpx`` may offer more on its own.
+                "Accept-Encoding": ACCEPT_ENCODING,
+            },
             timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=5.0),
             follow_redirects=False,
-            event_hooks=egress_event_hooks(*{origin(u)[1] for u in urls}),
+            # Host and port: an operator's API may listen on its own port, and
+            # the key then goes to that port of that host and to no other.
+            event_hooks=egress_event_hooks(*{origin(u)[1:] for u in urls}),
         )
 
     async def _read(self, client: httpx.AsyncClient, method: str, url: Any, **kwargs: Any) -> tuple[int, bytes]:
@@ -345,15 +370,20 @@ class _Api:
         name = self.cfg["name"]
         try:
             async with client.stream(method, url, **kwargs) as resp:
-                body = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    body += chunk
-                    if len(body) > MAX_RESPONSE_BYTES:
-                        raise CustomFeedError(
-                            f"{name}: the answer is larger than {MAX_RESPONSE_BYTES // 1024 ** 2} MB; "
-                            "ask for smaller pages"
-                        )
-                return resp.status_code, bytes(body)
+                # Decoded in bounded steps, and one content coding at most: see
+                # ``read_capped``. Its own messages are put in this feed's words.
+                try:
+                    return resp.status_code, await read_capped(resp, MAX_RESPONSE_BYTES)
+                except ResponseTooLargeError:
+                    raise CustomFeedError(
+                        f"{name}: the answer is larger than {MAX_RESPONSE_BYTES // 1024 ** 2} MB; "
+                        "ask for smaller pages"
+                    ) from None
+                except ContentEncodingError:
+                    raise CustomFeedError(
+                        f"{name}: the answer is compressed twice over, or in a way other than gzip "
+                        "or deflate, and was not read"
+                    ) from None
         except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError) as exc:
             # The type only: the message can quote the address, key and all.
             raise CustomFeedError(f"{name}: the request failed ({type(exc).__name__})") from None
@@ -361,6 +391,9 @@ class _Api:
     async def _bearer(self, client: httpx.AsyncClient, secrets: dict[str, str]) -> str:
         """An OAuth 2 access token, kept until shortly before it runs out."""
         if self._token and time.monotonic() < self._token[1]:
+            # Registered again on each use: the list of known values is bounded
+            # and keeps the ones used last, so a token in use is never dropped.
+            register_secret(self._token[0])
             return self._token[0]
         auth, name = self.cfg["auth"], self.cfg["name"]
         form = {"grant_type": "client_credentials"}
@@ -382,8 +415,12 @@ class _Api:
             token = answer["access_token"]
         except (ValueError, KeyError, TypeError, RecursionError):
             token = None
-        if not isinstance(token, str) or not token.isprintable() or not token.strip():
+        if not isinstance(token, str) or not token.strip():
             raise CustomFeedError(f"{name}: sign-in answered without an access_token")
+        if header_value_problem(token):
+            # The token is the vendor's text and goes in a header. One that
+            # cannot ride there would raise the HTTP library's own ValueError.
+            raise CustomFeedError(f"{name}: sign-in answered with an access_token that cannot be sent in a header")
         register_secret(token)
         lifetime = _number(answer.get("expires_in")) or 300
         self._token = (token, time.monotonic() + max(0, lifetime - 60))
@@ -509,7 +546,7 @@ class CustomFeedAdapter:
                 keep = self.cfg.get("cache_minutes", DEFAULT_CACHE_MINUTES) * 60
                 cached = (records, cut, retrieved_at, started + keep)
                 if whole:
-                    self._cache[window] = cached
+                    remember(self._cache, window, cached)
             records, cut, retrieved_at, _ = cached
         except Exception as exc:
             log_tool_call(

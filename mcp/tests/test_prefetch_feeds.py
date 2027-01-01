@@ -282,7 +282,8 @@ async def test_an_epss_outage_degrades_rather_than_losing_the_cves(monkeypatch):
     result = await prefetch_feeds._score_with_epss({"vulns": [{"cve_id": "CVE-2021-44228"}]})
 
     assert result["record_count"] == 0
-    assert "upstream is down" in result["error"]
+    # The class, not the text: only this package's own errors are quoted.
+    assert result["error"] == "RuntimeError"
 
 
 @pytest.mark.asyncio
@@ -391,7 +392,7 @@ async def test_an_osv_outage_degrades_rather_than_failing_the_prefetch(monkeypat
     result = await prefetch_feeds._enrich_with_osv(_epss_block([("CVE-1", 0.4)]))
 
     assert result["record_count"] == 0
-    assert "osv down" in result["error"]
+    assert result["error"] == "RuntimeError"
     assert result["failed"] == ["CVE-1"]
 
 

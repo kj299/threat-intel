@@ -19,7 +19,7 @@ The sibling detection pack kj299/siem_fun publishes the behaviors of its agentic
 | `data_sources` | The log sources the behavior needs, named by what the log is and not by a SIEM's table or sourcetype. Values begin `web access logs`, `authentication logs`, `endpoint process events`, `agent tool calls` and the like, some carry examples in parentheses, and some are one vendor's log (`AWS CloudTrail`). Match on the whole value. |
 | `attack_techniques` | MITRE ATT&CK technique IDs. Not every record has one: WAF rules and the rules for the Morpheus pipeline carry none, and some hunts and rules carry none, so select records by `data_sources` as well as by technique ID. |
 | `sentinel_query`, `splunk_search` | The shipped query where one exists, with `<PLACEHOLDERS>` only the deployment knows. |
-| `evidence`, `false_positive_risk` | For a WAF rule, the reporting behind it and what it can catch by mistake. |
+| `evidence`, `false_positive_risk` | For a WAF rule, the reporting behind it and what it can catch by mistake. For an agent hunt, `false_positive_risk` holds its known benign causes. |
 
 The list is `needs_validation` as a whole: no record has been run on a live tenant. The JSON says so once, at the top; no record carries a field for it, and the CSV carries none. A threshold is the source's figure where the description says so and a starting value otherwise.
 

@@ -7,9 +7,18 @@ name: scheduled-report
 # (report-staleness.yml, written for it, is a manual-only legacy alarm); this
 # workflow is the mechanism itself, committed so it is reproducible and reviewable.
 #
-# ─── STATUS: VERIFIED END TO END ─────────────────────────────────────────────
-# Current shape -- two jobs, no MCP server in the agent's job, publish-only:
-# run 35511896414 (2026-09-20), verified again read-only by run 37120720027
+# ─── STATUS: CHANGED 2027-01-01, AND NOT YET RUN IN THIS SHAPE ───────────────
+# Current shape -- three jobs (prefetch, generate, verify), an agent with no
+# shell that may write under report-output/ only, and every install by digest
+# from mcp/requirements-locked.txt. It was written after a security review and
+# has NOT run on GitHub: the install was run on Python 3.11 to 3.13 and the
+# shell-less agent was rehearsed against 8 MB of recorded feed data, both on
+# another machine. Dispatch it once by hand and read the run before relying on
+# the Monday schedule, and put the run's number here.
+#
+# The shape before it -- two jobs, no MCP server in the agent's job,
+# publish-only, the agent holding a shell -- was verified end to end by
+# run 35511896414 (2026-09-20), and again read-only by run 37120720027
 # (2026-10-03). History: the first live-feed report, run 33326622088
 # (2026-08-30), came from the retired single-job design, which connected
 # threat-intel-mcp to the agent and committed reports/2026-08-30-threat-intel.md.
@@ -107,9 +116,9 @@ on:
   # report-staleness.yml's cron is deliberately NOT restored alongside this
   # one, breaking the pairing #170 originally established between them.
   # reports/ is a frozen eval corpus (validate.yml pins it at exactly 11) and
-  # the generate job below publishes to its run summary rather than
+  # the run below publishes to its summary rather than
   # committing — see the "Publish the report to the run summary and job
-  # log" step — so
+  # log" step of the verify job — so
   # reports/ will never move again regardless of how often this cron fires.
   # A staleness alarm watching it would fire once and then permanently, the
   # exact noise #170/#141 exists to prevent. That alarm stays manual-only
@@ -119,10 +128,23 @@ on:
     - cron: "23 5 * * 1" # Mondays 05:23 UTC — off the :00 herd
   workflow_dispatch:
     inputs:
+      # A choice, not free text: the value goes into the agent's prompt, and a
+      # string input let whoever dispatched the run write a sentence there.
+      # GitHub holds a dispatch through the API to these options too, and the
+      # generate job checks the value again before the agent starts. They are
+      # the personas of skills/cyber-threat-intel/spec.yaml, and
+      # mcp/tests/test_report_workflow.py holds the two lists equal.
       persona:
         description: "Skill persona"
         default: enterprise_soc
-        type: string
+        type: choice
+        options:
+          - enterprise_soc
+          - enterprise_executive
+          - smb_security
+          - individual_researcher
+          - individual_privacy
+          - red_team
       time_range:
         description: "Lookback window (e.g. 7d, 14d)"
         default: 7d
@@ -157,11 +179,27 @@ jobs:
   prefetch:
     name: Fetch feeds (holds credentials; no agent)
     runs-on: ubuntu-latest
+    # A job with no limit runs for six hours, and this one holds every feed key
+    # while it runs. The forty VirusTotal lookups are ten minutes by themselves
+    # (fifteen seconds each, prefetch_feeds.py); the fan-out with its retries,
+    # NVD's pages and up to a hundred OSV lookups come on top. 45 is a guess at
+    # several times the whole, not a measured figure: lower it once a few runs
+    # show what the job takes.
+    timeout-minutes: 45
     # The same as the workflow default, and stated here so that it holds if the
     # default ever widens: this job reads the repo and uploads an artifact. It has no reason to write contents or open PRs; the
     # generate job is read-only too (see the workflow-level permissions).
     permissions:
       contents: read
+    env:
+      # The dispatch input, handed to the fetch step as a value. Written into
+      # that step's script as `${{ inputs.time_range }}` it was shell: the
+      # runner pastes an expression in before bash reads the line, so a time
+      # range of `7d"; <command>; "` ran that command in the one step that
+      # holds every feed key. It is not a credential, and it sits here and not
+      # in that step's own `env`, which is the list of feed credentials and is
+      # held equal to the daily prefetch's (mcp/tests/test_daily_feed_handoff.py).
+      TIME_RANGE: ${{ inputs.time_range || '7d' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -170,7 +208,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install threat-intel-mcp (pinned)
-        run: pip install -e "./mcp[dev]" -c mcp/constraints-dev.txt
+        run: |
+          python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
+          python -m pip install --no-deps --no-build-isolation -e ./mcp
 
       - name: Fetch every configured feed
         working-directory: mcp
@@ -217,16 +257,34 @@ jobs:
         # of `generate`, which aborted the whole report when ThreatFox's export
         # started answering 410 on 2026-10-26.)
         run: |
+          # The units are the ones parse_time_range reads (adapters/base.py).
+          # The value is not echoed back: it is whatever was typed.
+          window='^[0-9]{1,3}(m|h|d|w|mo)$'
+          if ! [[ "$TIME_RANGE" =~ $window ]]; then
+            echo "::error::time_range must be a whole number and a unit: m, h, d, w or mo (7d, 24h, 2w)."
+            exit 1
+          fi
           python scripts/prefetch_feeds.py \
-            --out "${{ runner.temp }}/feed-data.json" \
-            --time-range "${{ inputs.time_range || '7d' }}" \
+            --out "$RUNNER_TEMP/feed-data.json" \
+            --time-range "$TIME_RANGE" \
             --require-records
+
+      - name: Count what the feed file holds
+        # The report agent has no shell, and a shell was how it counted: records
+        # per source, how often a tag occurs, the newest date a feed carries. A
+        # fixed script does that counting here and writes it beside the feed
+        # file. It counts and chooses nothing; see its docstring. It reads a file
+        # this job has already refused to write if it held a credential.
+        working-directory: mcp
+        run: python scripts/digest_feeds.py "$RUNNER_TEMP/feed-data.json" --out "$RUNNER_TEMP/feed-digest.json"
 
       - name: Upload the feed data for the report job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: feed-data
-          path: ${{ runner.temp }}/feed-data.json
+          path: |
+            ${{ runner.temp }}/feed-data.json
+            ${{ runner.temp }}/feed-digest.json
           # Short: this is a working file for one run, not a record. reports/ is
           # the frozen corpus and this is deliberately not that.
           retention-days: 1
@@ -238,6 +296,16 @@ jobs:
     # feed data as a downloaded file instead. validate.yml enforces that by
     # scanning this job specifically.
     needs: prefetch
+    # A job with no limit runs for six hours, and a step here can be made to
+    # wait on something that never ends. The agent's session is capped at 200
+    # turns; with a shell a run took about ten minutes, and the two
+    # rehearsals without one took eighteen and fifteen. 60 leaves room for a
+    # slow model, and stops a hung step within the hour.
+    timeout-minutes: 60
+    # Read by the verify job, which has to tell a repository with no model
+    # credential (nothing to check) from an agent that ran and wrote nothing.
+    outputs:
+      configured: ${{ steps.guard.outputs.configured }}
     steps:
       - name: Check whether report generation is configured
         id: guard
@@ -307,14 +375,9 @@ jobs:
         with:
           persist-credentials: false # nothing in this job pushes; keep the token off disk
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        if: steps.guard.outputs.configured == 'true'
-        with:
-          python-version: "3.12"
-
-      - name: Install threat-intel-mcp (pinned)
-        if: steps.guard.outputs.configured == 'true'
-        run: pip install -e "./mcp[dev]" -c mcp/constraints-dev.txt
+      # No Python is set up and nothing is installed in this job. The agent has
+      # no shell to run anything with (see claude_args below), and its report is
+      # published and checked in the verify job, on a machine it never touched.
 
       - name: Download the prefetched feed data
         if: steps.guard.outputs.configured == 'true'
@@ -323,9 +386,30 @@ jobs:
           name: feed-data
           path: ${{ runner.temp }}/feeds
 
+      - name: Note the date and check the persona
+        id: today
+        if: steps.guard.outputs.configured == 'true'
+        env:
+          PERSONA: ${{ inputs.persona || 'enterprise_soc' }}
+        run: |
+          # The persona is pasted into the agent's prompt as text, so only the
+          # skill's own persona names may reach it.
+          case "$PERSONA" in
+            enterprise_soc|enterprise_executive|smb_security|individual_researcher|individual_privacy|red_team) ;;
+            *) echo "::error::The persona input is not one of the skill's personas."; exit 1 ;;
+          esac
+          # The agent has no shell to ask for the date with.
+          echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
       - name: Generate the report
         if: steps.guard.outputs.configured == 'true'
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
+        env:
+          # Claude Code strips credentials from the environment of anything it
+          # starts when this is set. The agent below is given no shell and no
+          # MCP server, so it should start nothing; this is the second lock, for
+          # the day a change hands it one.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         with:
           # Pass ONLY the credential the guard selected — never both. The action
           # forwards each to Claude Code, whose own precedence ranks
@@ -350,9 +434,11 @@ jobs:
           # finished successfully* — that run had already committed the report
           # and opened the PR before the check fired. A tight ceiling therefore
           # buys nothing and costs a full re-run plus a red job that looks like
-          # breakage. 80 is that margin kept, not a feed-call budget: the agent
-          # has no feed tools (below), so its turns go on reading feed-data.json
-          # and writing the report.
+          # breakage. It was 80 while the agent had a shell. Without one it pages
+          # and searches where it used to pipe: the rehearsal of 2027-01-01 made
+          # 130 tool calls, most of them counting that feed-digest.json now does
+          # for it; a second rehearsal, with that file, made 43. 200 is the
+          # first figure with room, not a budget.
           # The MCP server is deliberately NOT connected here any more. Feed
           # data arrives as a file from the prefetch job, and re-fetching from
           # this job would produce a strictly worse second picture: this runner
@@ -361,19 +447,55 @@ jobs:
           # the same feeds is the exact failure the honesty rules exist to
           # prevent. Dropping the server also shrinks the tool surface an
           # injection in the feed content could reach.
+          #
+          # NO SHELL. Until 2027-01-01 this list was "Read,Write,Edit,Bash". The
+          # agent reads feed text that anyone who can get a record into a feed
+          # can write, and the model credential sits in this step's process
+          # environment while it does. A shell reads that environment
+          # (/proc/<pid>/environ is open to the same user) and sends it wherever
+          # it likes, and a shell also rewrote whatever checked the report
+          # afterwards. So:
+          #   - Bash is removed, not merely left off the allowed list: a bare
+          #     name in --disallowedTools takes the tool out of the model's
+          #     context. With a `prompt`, the action denies whatever no rule
+          #     covers, so the network tools are denied twice.
+          #   - Writing is allowed under report-output/ and nowhere else. An
+          #     Edit rule covers the Write tool; a Write(path) rule matches
+          #     nothing.
+          #   - Reading /proc and /dev is denied, since both lead to the
+          #     process's own environment. Deny rules are applied to Grep and
+          #     Glob too.
+          # The feed file is indented JSON, one value to a line, so it is read
+          # in pages and searched with Grep. A rehearsal on 2027-01-01 wrote a
+          # report that way from 8 MB of recorded feed data; see changelog.md.
+          # mcp/tests/test_report_workflow.py holds these three lines.
           claude_args: >-
-            --allowedTools "Read,Write,Edit,Bash"
-            --max-turns 80
+            --allowedTools "Read,Grep,Glob,Edit(report-output/**)"
+            --disallowedTools "Bash,WebFetch,WebSearch,Read(//proc/**),Read(//dev/**)"
+            --max-turns 200
           prompt: |
             Generate this week's threat intelligence report using the
             cyber-threat-intel skill in skills/cyber-threat-intel/SKILL.md.
 
             Persona: ${{ inputs.persona || 'enterprise_soc' }}
             Time range: ${{ inputs.time_range || '7d' }}
+            Today's date (UTC): ${{ steps.today.outputs.date }}
+
+            You have no shell in this job, by design. Your tools are Read, Grep
+            and Glob, and Write and Edit under report-output/ only.
 
             Live feed data for this run has already been fetched and is at
-            ${{ runner.temp }}/feeds/feed-data.json. Read it first; it is the
-            authoritative record of what the feeds returned. It carries, for
+            ${{ runner.temp }}/feeds/feed-data.json. It is several megabytes of
+            indented JSON with sorted keys, one value to a line: read it in
+            pages with Read's offset and limit, and find and count things in it
+            with Grep. Read it first; it is the
+            authoritative record of what the feeds returned. Beside it,
+            ${{ runner.temp }}/feeds/feed-digest.json holds counts over that
+            file made by a fixed script: records per source and type, the oldest
+            and newest date each source carries, how often each tag and threat
+            name occurs, and how many records more than one feed reported. Take
+            counts from it and do not re-count by search; where the two files
+            differ, feed-data.json is right. The feed file carries, for
             IOCs and CVEs separately: the merged records, `sources_consulted`,
             `sources_degraded` with a reason for each, and a `coverage_ledger`
             ready to fold into Appendix A. Where the lookups ran it also carries
@@ -405,11 +527,11 @@ jobs:
                 feed data fetched by the prefetch job (feed-data.json), and name
                 the sources it consulted.
 
-            Save it as report-output/<YYYY-MM-DD>-threat-intel.md using today's
-            date. Do NOT commit it, do NOT create a branch, and do NOT open a
-            pull request. Do not modify any file outside report-output/.
+            Save it as report-output/<YYYY-MM-DD>-threat-intel.md using the
+            date above. Do NOT commit it, do NOT create a branch, and do NOT open
+            a pull request. Do not modify any file outside report-output/.
 
-            report-output/ is gitignored and the next step publishes the file to
+            report-output/ is gitignored and a later job publishes the file to
             this run's summary page. reports/ is a FROZEN eval corpus — see the
             step below — so nothing may be added to it.
 
@@ -431,19 +553,82 @@ jobs:
         with:
           name: threat-intel-report
           path: report-output/*.md
-          # A run that produced nothing is a warning, not a failure; the publish
-          # step below already says so loudly and is the place that decides.
+          # A run that produced nothing is a warning, not a failure; the verify
+          # job says so loudly and is the place that decides.
           if-no-files-found: warn
           # Longer than feed-data's single day: the feed payload is a working
           # input, this is the deliverable someone reviews after the fact. Still
           # bounded -- reports/ is the frozen corpus and this is not it.
           retention-days: 30
 
+      - name: Refuse a run that touched reports/
+        # A report written into reports/ would silently extend the frozen eval
+        # corpus, so fail loudly rather than let it through unnoticed. The agent
+        # may write under report-output/ only; this is the check that it did.
+        if: always() && steps.guard.outputs.configured == 'true'
+        run: |
+          if [ -n "$(git status --porcelain reports/)" ]; then
+            echo "::error::This run modified reports/, which is a frozen eval corpus."
+            git status --porcelain reports/
+            exit 1
+          fi
+
+  # ─── The report is published and judged HERE, not where it was written ──────
+  #
+  # Until 2027-01-01 the two steps below ran in the generate job, after the
+  # agent, in the agent's own checkout: the program that judged the report was a
+  # file the agent could have rewritten first. Steps share a machine; jobs do
+  # not. This job starts from a fresh checkout, holds no credential of any kind,
+  # runs no agent, and receives the report the way generate received the feed
+  # data: as a downloaded file.
+  #
+  # The report is text an agent wrote from untrusted feeds. It is printed and
+  # read here, and nothing in it is run.
+  verify:
+    name: Publish and check the report (no agent, no credential)
+    runs-on: ubuntu-latest
+    needs: generate
+    # generate can fail after it has uploaded a report: the action treats the
+    # turn limit as a failure even when the agent had finished. That report is
+    # still published and judged, so this runs unless generate never started.
+    # always() is needed because an `if:` replaces the wait-for-success that
+    # `needs:` implies.
+    if: always() && needs.generate.result != 'skipped' && needs.generate.result != 'cancelled'
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install threat-intel-mcp (pinned)
+        # evals/invariants.py imports yaml to read spec.yaml's badge thresholds;
+        # it comes from the same locked set every other job installs.
+        run: |
+          python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
+          python -m pip install --no-deps --no-build-isolation -e ./mcp
+
+      - name: Download the report
+        # No artifact is an answer, not an error: an unconfigured repository
+        # produces none, and the last step decides what that means.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: threat-intel-report
+          path: ${{ runner.temp }}/report
+
       - name: Publish the report to the run summary and job log
         if: always()
+        env:
+          REPORT_DIR: ${{ runner.temp }}/report
         run: |
           shopt -s nullglob
-          files=(report-output/*.md)
+          files=("$REPORT_DIR"/*.md)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::warning::The agent produced no report in report-output/."
             echo "No report was produced by this run." >> "$GITHUB_STEP_SUMMARY"
@@ -451,7 +636,7 @@ jobs:
           fi
           for f in "${files[@]}"; do
             # The agent picks the filename; strip CR/LF so it can't open a new ::command:: line.
-            name="$(printf '%s' "$f" | tr -d '\r\n')"
+            name="$(basename "$f" | tr -d '\r\n')"
             echo "::notice::Report ready: $name ($(wc -c < "$f") bytes)"
             cat "$f" >> "$GITHUB_STEP_SUMMARY"
 
@@ -469,19 +654,11 @@ jobs:
             echo "::endgroup::"
           done
 
-          # A report committed into reports/ would silently extend the frozen
-          # eval corpus, so fail loudly rather than let it through unnoticed.
-          if [ -n "$(git status --porcelain reports/)" ]; then
-            echo "::error::This run modified reports/, which is a frozen eval corpus."
-            git status --porcelain reports/
-            exit 1
-          fi
-
       - name: Assert the report's honesty invariants
         # LAST, deliberately. The artifact and the run summary are already
-        # written by the two steps above, so a failing verdict flags the report
-        # without destroying it -- the same "keep what you judged" ordering
-        # evals/run.py follows. A reader can always see WHY it failed.
+        # written, so a failing verdict flags the report without destroying it
+        # -- the same "keep what you judged" ordering evals/run.py follows. A
+        # reader can always see WHY it failed.
         #
         # This is the first thing that has ever checked a live-feed report.
         # `--corpus` proves the invariants hold over the frozen eleven, all but
@@ -496,10 +673,11 @@ jobs:
         # check is directional, and under-claiming is correct behaviour.
         if: always()
         env:
-          CONFIGURED: ${{ steps.guard.outputs.configured }}
+          CONFIGURED: ${{ needs.generate.outputs.configured }}
+          REPORT_DIR: ${{ runner.temp }}/report
         run: |
           shopt -s nullglob
-          files=(report-output/*.md)
+          files=("$REPORT_DIR"/*.md)
           if [ ${#files[@]} -eq 0 ]; then
             # The agent ran and wrote nothing: that is a failed run, not a
             # quiet one. Only an unconfigured repo may end here green.
@@ -510,10 +688,4 @@ jobs:
             echo "::warning::No report to check; the step above already said so."
             exit 0
           fi
-          # evals/invariants.py imports yaml to read spec.yaml's badge
-          # thresholds. mcp[dev] happens to pull PyYAML in transitively via
-          # vcrpy, which would work until the day vcrpy drops it and this step
-          # dies on an ImportError after a ten-minute agent run. Named
-          # explicitly against the same lock validate.yml uses, so both agree.
-          pip install pyyaml -c mcp/constraints-dev.txt
           python evals/run.py --files "${files[@]}"

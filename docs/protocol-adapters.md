@@ -38,7 +38,7 @@ shipped REST feeds work.
   and parses the single-frame `topic<space>json` framing, verified against MISP's
   own `tools/misp-zmq/sub.py` rather than assumed. The endpoint is
   operator-supplied; MISP's default is localhost-only and is deliberately not
-  committed.
+  committed. Because the channel has no authentication, what one window may take in is bounded (a frame, the frames queued for the reader, the records and the bytes kept: the `MAX_*` constants in `misp_zmq.py`), and a window cut short by a limit says so in `partial_failure`.
 - **It proves the transport abstraction, not the credential path.** MISP ZMQ has
   no authentication — it relies on network isolation — so the adapter loads no
   bundle from `vault/protocols.py`. The gRPC / MQTT / WebSocket / GraphQL
@@ -57,7 +57,7 @@ fields under that name, following the existing `CredentialProvider` convention:
 | Env (dev) | `{ADAPTER}_{KEY}` — e.g. `CHRONICLE_GRPC_TARGET` |
 | Vault (prod) | `{mount}/data/{adapter}/{key}` — e.g. `secret/data/chronicle_grpc/target` |
 
-Fields per protocol (required in **bold**):
+Fields per protocol (required in **bold**). Each value is handed out without the white space around it and must be one line, except PEM material (a value that holds a `-----BEGIN` marker), which keeps its line breaks:
 
 | Protocol | Fields |
 |----------|--------|
@@ -66,7 +66,7 @@ Fields per protocol (required in **bold**):
 | `mqtt` | **`host`**, `port` (default `8883`), `topic` (default `#`), `username`, `password`, `tls` (default `true`) |
 | `grpc` | **`target`** (`host:port`), `root_cert` (CA PEM), `client_cert` + `client_key` (mTLS pair — both or neither), `use_tls` (default `true`) |
 
-Credential errors name the *missing field*, never a retrieved value.
+Credential errors name the *missing field*, never a retrieved value, and a bundle leaves its secret field (`token`, `password`, `client_key`) out of its `repr`, so a bundle in a log line or an assertion message does not print it.
 
 ## Worked example: a GraphQL intel feed
 

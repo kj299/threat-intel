@@ -7,6 +7,7 @@
       "entry": {
         "command": "python",
         "args": [
+          "-P",
           "-m",
           "threat_intel_mcp"
         ]

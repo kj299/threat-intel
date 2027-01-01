@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -31,11 +32,11 @@ from typing import Any
 
 import jsonschema
 
-from .provenance import merge_evidence
+from .provenance import merge_evidence, merge_tags, omitted
 
-from .audit import redact_url
+from .audit import safe_reason
 from .resilience import CircuitBreaker, CircuitOpenError, guarded_fetch
-from .sanitize import _clean_str, _strip_chars
+from .sanitize import _clean_str, _strip_chars, clean_tags, failed_rules, shown
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,10 @@ _VULN_RECORD_SCHEMA: dict[str, Any] = {
             "enum": ["known_exploited", "unknown"],
         },
         "cwes": {"type": "array", "items": {"type": "string"}},
+        # Written by the merge (``_merge_duplicate``) when a list stopped at
+        # its limit: how many entries the record does not hold.
+        "cwes_omitted": {"type": "integer", "minimum": 1},
+        "references_omitted": {"type": "integer", "minimum": 1},
         "references": {
             "type": "array",
             "items": {
@@ -139,12 +144,17 @@ def validate_vulns(vulns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for vuln in vulns:
         errors = list(_validator.iter_errors(vuln))
         if errors:
+            # As in ``validate_iocs``: what failed and how long the id was, at
+            # WARNING; the id itself, which is the feed's text, at DEBUG.
+            cve_id = vuln.get("cve_id")
             logger.warning(
                 "Dropping invalid vuln record (schema validation failed): "
-                "cve_id=%r errors=%s",
-                vuln.get("cve_id", "?"),
-                [e.message for e in errors],
+                "cve_id of %s characters, failed: %s",
+                len(cve_id) if isinstance(cve_id, str) else "no",
+                failed_rules(errors, _VULN_RECORD_SCHEMA["properties"]),
             )
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("Dropped vuln record: cve_id=%s", shown(cve_id))
         else:
             valid.append(vuln)
     return valid
@@ -195,6 +205,17 @@ _TEXT_FIELDS = (
 )
 
 
+_CVSS_VERSION_RE = re.compile(r"[0-9]{1,2}(?:\.[0-9]{1,2})?")
+
+
+def clean_cvss_version(value: Any) -> str | None:
+    """``value`` as a CVSS version (``3.1``, ``4.0``, ``2``), or None when it is not one."""
+    if not isinstance(value, str):
+        return None
+    cleaned = _strip_chars(value)
+    return cleaned if _CVSS_VERSION_RE.fullmatch(cleaned) else None
+
+
 def sanitize_vuln(vuln: dict[str, Any]) -> dict[str, Any] | None:
     """Return a sanitised copy of one vuln record, or ``None`` to drop it.
 
@@ -222,12 +243,25 @@ def sanitize_vuln(vuln: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(out.get(fname), str):
             out[fname] = _clean_str(out[fname], _MAX_TEXT_LEN)
 
+    # A version is a number and perhaps a second one: 3.1, 4.0. It was the one
+    # text field here that nothing cleaned or bounded. Anything else is left
+    # out, not clipped: half a sentence is not a version.
+    if "cvss_version" in out:
+        version = clean_cvss_version(out["cvss_version"])
+        if version is None:
+            del out["cvss_version"]
+        else:
+            out["cvss_version"] = version
+
     if "references" in out:
         out["references"] = _clean_references(out.get("references"))
     if "cwes" in out:
         out["cwes"] = _clean_str_list(out.get("cwes"), _MAX_TEXT_LEN)
     if "tags" in out:
-        out["tags"] = _clean_str_list(out.get("tags"), _MAX_TEXT_LEN)
+        # The same cleaning as an indicator's tags, which leaves out a
+        # ``corroborated-by:`` tag that a feed wrote itself.
+        tags = out.get("tags")
+        out["tags"] = clean_tags(tags, _MAX_LIST, _MAX_TEXT_LEN) if isinstance(tags, list) else []
 
     return out
 
@@ -248,33 +282,48 @@ def _merge_duplicate(kept: dict[str, Any], other: dict[str, Any]) -> dict[str, A
     """
     merged = merge_evidence(kept, other)
 
-    tags = list(merged.get("tags", []))
-    for tag in other.get("tags", []):
-        if tag not in tags:
-            tags.append(tag)
-    other_source = other.get("source")
-    if other_source and other_source != merged.get("source"):
-        corroboration = f"corroborated-by:{other_source}"
-        if corroboration not in tags:
-            tags.append(corroboration)
+    # Bounded, like the evidence: see ``provenance.merge_tags``.
+    tags = merge_tags(merged, other)
     if tags:
         merged["tags"] = tags
 
+    # The union stops at the limit one record may hold (``_MAX_LIST``, which
+    # ``sanitize_vuln`` applies to each row): a CVE repeated a thousand times
+    # with other CWEs and references each time used to keep them all. What
+    # does not fit is counted, in ``cwes_omitted`` and ``references_omitted``,
+    # as the evidence is in ``source_evidence_omitted``: the two lists used to
+    # stop at 64 of 120 with nothing in the record to say that they had.
     cwes = list(merged.get("cwes", []))
+    cut = max(len(cwes) - _MAX_LIST, 0)
+    del cwes[_MAX_LIST:]
     for cwe in other.get("cwes", []):
-        if cwe not in cwes:
+        if cwe in cwes:
+            continue
+        if len(cwes) >= _MAX_LIST:
+            cut += 1
+        else:
             cwes.append(cwe)
     if cwes:
         merged["cwes"] = cwes
+    if cut := cut + omitted(kept, "cwes_omitted") + omitted(other, "cwes_omitted"):
+        merged["cwes_omitted"] = cut
 
     refs = list(merged.get("references", []))
+    cut = max(len(refs) - _MAX_LIST, 0)
+    del refs[_MAX_LIST:]
     seen_urls = {r.get("url") for r in refs if isinstance(r, dict)}
     for ref in other.get("references", []):
-        if isinstance(ref, dict) and ref.get("url") not in seen_urls:
+        if not isinstance(ref, dict) or ref.get("url") in seen_urls:
+            continue
+        seen_urls.add(ref.get("url"))
+        if len(refs) >= _MAX_LIST:
+            cut += 1
+        else:
             refs.append(ref)
-            seen_urls.add(ref.get("url"))
     if refs:
         merged["references"] = refs
+    if cut := cut + omitted(kept, "references_omitted") + omitted(other, "references_omitted"):
+        merged["references_omitted"] = cut
 
     # KEV-only enrichment (exploit_status, due_date, required_action,
     # known_ransomware_use) is high-value; keep it if only the other copy has it.
@@ -375,13 +424,13 @@ async def _run_source(
             **retry_kwargs,
         )
     except source.no_retry_on as exc:  # credential / config error
-        reason = redact_url(f"{type(exc).__name__}: {exc}")
+        reason = safe_reason(exc)
         logger.warning("vuln source %s unconfigured: %s", name, reason)
         return _degraded(name, tier, reason, t0)
     except CircuitOpenError:
         return _degraded(name, tier, "circuit_open", t0)
     except Exception as exc:
-        reason = redact_url(f"{type(exc).__name__}: {exc}")
+        reason = safe_reason(exc)
         logger.warning("vuln source %s failed: %s", name, reason)
         return _degraded(name, tier, reason, t0)
 

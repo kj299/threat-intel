@@ -256,6 +256,54 @@ def test_content_is_escaped(executive_output: dict):
 # ─── CLI ─────────────────────────────────────────────────────────────────────
 
 
+_MARKUP = '<img src=x onerror="alert(1)"><script>alert(2)</script>'
+
+
+@pytest.mark.parametrize("where", ["risk_trend", "category_trend"])
+def test_an_unknown_trend_word_is_escaped(executive_output: dict, where: str):
+    """REGRESSION (security review, 2027-01-01): a trend that is none of the known
+    words was written into the page as it stood, markup and all. Every other
+    value on the page went through ``_esc``; this one was returned by a helper
+    and interpolated by two callers, neither of which escaped it."""
+    output = json.loads(json.dumps(executive_output))
+    dash = output.setdefault("risk_dashboard", {})
+    dash.setdefault("overall_risk_score", 50)
+    if where == "risk_trend":
+        dash["risk_trend"] = _MARKUP
+    else:
+        dash["risk_by_category"] = [{"category": "Ransomware", "score": 70, "trend": _MARKUP}]
+
+    page = render_executive_overview(output)
+
+    assert "<img" not in page and "<script" not in page
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in page
+
+
+def test_the_known_trend_words_still_render(executive_output: dict):
+    """Non-vacuity for the test above: escaping must not cost the known forms."""
+    output = json.loads(json.dumps(executive_output))
+    dash = output.setdefault("risk_dashboard", {})
+    dash["overall_risk_score"] = 50
+    dash["risk_trend"] = " Increasing "
+    dash["risk_by_category"] = [{"category": "Phishing", "score": 40, "trend": "↓"}]
+
+    page = render_executive_overview(output)
+
+    assert "↑ rising" in page and "↓ falling" in page
+
+
+def test_the_page_forbids_scripts_and_outside_resources(rendered: str):
+    """The same policy the markdown report page carries. Escaping is the repair;
+    this is what is left if one value is ever missed again."""
+    from threat_intel_mcp.render import report
+
+    match = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', rendered)
+    assert match, "the executive page carries no Content-Security-Policy"
+    assert match[1] == report._CSP
+    assert "default-src 'none'" in match[1] and "script-src" not in match[1]
+    assert rendered.index("Content-Security-Policy") < rendered.index("<style>")
+
+
 def test_cli_writes_html_to_a_file(tmp_path, executive_output: dict):
     from threat_intel_mcp.render.__main__ import main
 
@@ -273,3 +321,10 @@ def test_cli_rejects_invalid_json(tmp_path, capsys):
     src.write_text("{not json", encoding="utf-8")
     assert main([str(src)]) == 2
     assert "not valid JSON" in capsys.readouterr().err
+
+
+def test_the_page_sends_no_referrer(rendered: str):
+    """The page is opened from a local file or an internal share, and a link in
+    it that is followed would otherwise tell the site at the other end where
+    the report lives. The markdown report page says the same."""
+    assert re.search(r'<head>.*<meta name="referrer" content="no-referrer">.*</head>', rendered, re.S)

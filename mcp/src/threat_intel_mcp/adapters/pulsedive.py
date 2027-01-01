@@ -84,7 +84,16 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider
-from .base import AccountLimitError, FetchResult, guard_parsed, read_json
+from .base import (
+    AccountLimitError,
+    CappedAsyncClient,
+    FetchResult,
+    UpstreamFormatError,
+    check_status,
+    get_hiding_address,
+    guard_parsed,
+    read_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +215,7 @@ class PulsediveAdapter:
         self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
 
     def _make_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+        return CappedAsyncClient(
             headers={
                 "Accept": "application/json",
                 "User-Agent": "threat-intel-mcp (kj299/threat-intel)",
@@ -251,7 +260,11 @@ class PulsediveAdapter:
                     _QUERY,
                     DEFAULT_LIMIT,
                 )
-                resp = await client.get(
+                # The key rides in the address, so neither a failed request nor
+                # a failing status may carry the address out of here.
+                resp = await get_hiding_address(
+                    client,
+                    "Pulsedive",
                     _EXPLORE_URL,
                     params={
                         "q": _QUERY,
@@ -274,7 +287,7 @@ class PulsediveAdapter:
                         "Check API usage and plan at https://pulsedive.com/. "
                         "Retrying will not help until one of those changes."
                     )
-                resp.raise_for_status()
+                check_status(resp, "Pulsedive")
                 body = read_json(resp, "Pulsedive")
 
             iocs = _parse_body(body)
@@ -307,18 +320,22 @@ class PulsediveAdapter:
 def _parse_body(body: Any) -> list[dict[str, Any]]:
     """Parse the Explore envelope into ioc_network dicts."""
     if not isinstance(body, dict):
-        raise RuntimeError("Pulsedive response was not a JSON object")
+        raise UpstreamFormatError("Pulsedive response was not a JSON object")
 
     # Pulsedive reports failures in-band with HTTP 200. Parsed past, a bad query
     # or an exhausted quota becomes a confident empty feed -- an outage
     # indistinguishable from a quiet week.
     error = body.get("error")
     if isinstance(error, str) and error.strip():
-        raise RuntimeError(f"Pulsedive error: {error.strip()}")
+        # That it did, and not what it said: the text is the feed's, and an
+        # error message is read by a model as readily as a record is.
+        raise UpstreamFormatError(
+            "Pulsedive answered HTTP 200 with an error in the body instead of results"
+        )
 
     entries = body.get("results") or []
     if not isinstance(entries, list):
-        raise RuntimeError("Pulsedive 'results' was not an array")
+        raise UpstreamFormatError("Pulsedive 'results' was not an array")
 
     iocs = [
         normalized
