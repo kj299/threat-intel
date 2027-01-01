@@ -51,7 +51,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 @pytest.fixture()
 def local_server():
     server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # serve_forever() looks for a shutdown request once per poll interval, and
+    # the default is half a second: shutdown() below then waited that long in
+    # every one of the sixteen tests that use this server, eight seconds of an
+    # eleven-second file. The interval changes nothing about how a request is
+    # answered, only how soon the loop notices it has been told to stop.
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()

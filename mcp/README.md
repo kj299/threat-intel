@@ -656,6 +656,7 @@ tests/
 ├── test_enrichment_bounds.py  EPSS, OSV and VirusTotal output is cleaned and bounded; identifiers are checked
 ├── test_resource_bounds.py  Response size, merge cost, caches, paging and tool deadlines are bounded
 ├── test_locked_requirements.py  requirements-locked.txt matches constraints-dev.txt; every workflow installs by digest
+├── test_agent_isolation.py  scripts/check_agent_isolation.py refuses each way of handing the report agent a feed credential
 ├── test_digest_feeds.py   The digest's counts are exact, and a tally that is cut short says so
 ├── test_audit.py          Audit logging + secret redaction tests
 ├── test_sanitize.py       Feed-data sanitization tests
