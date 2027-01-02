@@ -130,8 +130,9 @@ threat-intel/
 |   +-- agent-tools.json                              # those programs: version, address and SHA-256
 |   +-- check_agent_isolation.py                      # the two checks that keep feed credentials out of the report agent's job
 |   +-- check_agent_startup.py                        # guard: fails on files that make an agent or editor run something unasked
-|   +-- agent-startup-allow.json                      # what that guard lets through: the listed skill and MCP server
+|   +-- agent-startup-allow.json                      # what that guard lets through: every folder's files, the skill and the MCP server
 |   +-- tests/test_check_agent_startup.py             # the guard's own tests
+|   +-- tests/test_imports.py                         # fails on a third-party import that is not one of the listed packages
 +-- tests/invalid/                                    # negative fixtures (must be rejected)
 +-- skills/
     +-- cyber-threat-intel/

@@ -190,7 +190,10 @@ def test_no_maintained_file_names_an_interpreter_by_a_relative_path_for_a_regist
     found = [
         f"{name}:{number}"
         for name, number, line in _maintained_lines()
-        if _RELATIVE_INTERPRETER.search(line) and "Resolve-Path" not in line
+        if _RELATIVE_INTERPRETER.search(line)
+        and "Resolve-Path" not in line
+        # The guard's tests write out the names of files they plant, `venv/bin/python` among them.
+        and name != "scripts/tests/test_check_agent_startup.py"
     ]
     assert found == []
 
