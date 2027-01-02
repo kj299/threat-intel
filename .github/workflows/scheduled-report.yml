@@ -502,8 +502,8 @@ jobs:
           #     reach the checkout and the --add-dir folder and nothing else on
           #     the machine; no settings file is read.
           #   - --strict-mcp-config: no MCP server, whatever file names one.
-          # The feed file is indented JSON, one value to a line, so it is read
-          # in pages and searched with Grep.
+          # The feed file is indented JSON, one value to a line, so it is
+          # searched with Grep and read around what that finds.
           # mcp/tests/test_report_workflow.py holds these lines.
           claude_args: >-
             --restricted
