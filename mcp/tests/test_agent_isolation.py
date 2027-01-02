@@ -11,13 +11,13 @@ They are held in a temporary tree with three made-up adapters, so the names a
 test expects do not move when a feed is added.
 
 Run twice by ``validate.yml``, under pytest both times. The ``validate`` job
-runs this one file in a step of its own, straight after the two checks: that
-job is the only check the branch rule on ``main`` requires (read from GitHub on
-2027-01-01), so a test that ran only elsewhere could fail and the pull request
-still merge. The ``mcp-tests`` job runs it with the rest of ``mcp/tests``, on
-every Python version in its matrix. PyYAML is in both jobs from
-``mcp/requirements-locked.txt``. Nothing here imports the package, so the file
-runs in a job that has not installed it.
+runs this file, ``test_report_workflow.py`` and ``test_agent_tools.py`` in one
+step, straight after the two checks: that job is the only check the branch rule
+on ``main`` requires (read from GitHub on 2027-01-01), so a test that ran only
+elsewhere could fail and the pull request still merge. The ``mcp-tests`` job
+runs them with the rest of ``mcp/tests``, on every Python version in its
+matrix. PyYAML is in both jobs from ``mcp/requirements-locked.txt``. None of the
+three imports the package, so they run in a job that has not installed it.
 """
 
 from __future__ import annotations

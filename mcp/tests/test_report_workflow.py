@@ -380,4 +380,17 @@ def test_the_counts_the_agent_cannot_make_without_a_shell_are_made_for_it(jobs):
     ]
 
     prompt = _agent_step(jobs)["with"]["prompt"]
-    assert "feeds/feed-digest.json" in prompt and "feed-data.json is right" in prompt
+    assert "feeds/feed-digest.json" in prompt
+    assert "where the two files differ, it is right" in " ".join(prompt.split())
+
+
+def test_the_agent_is_not_told_to_read_the_whole_feed_file(jobs):
+    """REGRESSION: the prompt called the feed file "several megabytes" and said to read it
+    first, in pages. In the five scheduled runs from 2026-11-30 to 2026-12-28 it was 94 to
+    128 MB, millions of lines, and the step stops at 200 turns. The digest comes first, and
+    the feed file is searched."""
+    prompt = " ".join(_agent_step(jobs)["with"]["prompt"].split())
+
+    assert prompt.index("feeds/feed-digest.json first") < prompt.index("feeds/feed-data.json")
+    assert "Do not read it from end to end. Find things in it with Grep" in prompt
+    assert "several megabytes" not in prompt and "Read it first" not in prompt

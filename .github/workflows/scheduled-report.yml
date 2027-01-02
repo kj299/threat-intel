@@ -15,10 +15,12 @@ name: scheduled-report
 # a security review and has NOT run on GitHub. Away from GitHub the install was
 # run on Python 3.11 to 3.13, and the agent's step was run with exactly the
 # command line below, through the action's own code for the checks of its limits
-# and against 8 MB of recorded feed data for a whole report. Dispatch it once by
-# hand and read the run before relying on the Monday schedule, and put the run's
-# number here. (The version of 2027-01-01 would most likely not have started on
-# GitHub; the agent's step says why.)
+# and for two whole reports: one from 8 MB of recorded feed data, one from the
+# same data filled up to 137 MB, a little over the largest file a real week has
+# given (94 to 128 MB in the five runs from 2026-11-30 to 2026-12-28). Dispatch
+# it once by hand and read the run before relying on the Monday schedule, and
+# put the run's number here. (The version of 2027-01-01 would most likely not
+# have started on GitHub; the agent's step says why.)
 #
 # The shape before it -- two jobs, no MCP server in the agent's job,
 # publish-only, the agent holding a shell -- was verified end to end by
@@ -456,9 +458,9 @@ jobs:
           # breakage. It was 80 while the agent had a shell. Without one it pages
           # and searches where it used to pipe: the rehearsal of 2027-01-01 made
           # 130 tool calls, most of them counting that feed-digest.json now does
-          # for it; a second rehearsal, with that file, made 43 and a third,
-          # with the limits below, 35. 200 is the first figure with room, not a
-          # budget.
+          # for it; a second rehearsal, with that file, made 43, a third, with
+          # the limits below, 35, and a fourth, from a feed file of 137 MB, 25.
+          # 200 is the first figure with room, not a budget.
           # The MCP server is deliberately NOT connected here any more. Feed
           # data arrives as a file from the prefetch job, and re-fetching from
           # this job would produce a strictly worse second picture: this runner

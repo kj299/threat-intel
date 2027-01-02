@@ -123,10 +123,11 @@ report stopping silently is a fault, and nothing else would say so.
 > digest from `mcp/requirements-locked.txt`, and the two programs the agent runs
 > on are fetched by digest from `scripts/agent-tools.json`. The install was run
 > on Python 3.11, 3.12 and 3.13, and the agent's step was run with its own
-> command line on recorded feed data (8 MB), both away from GitHub. **Dispatch
-> the workflow once by hand and read the run before relying on the Monday
-> schedule.** The version merged on 2027-01-01 would most likely not have
-> started on GitHub; the section on the agent's tools says why.
+> command line on recorded feed data, as it is (8 MB) and filled up to 137 MB,
+> all of it away from GitHub. **Dispatch the workflow once by hand and read the
+> run before relying on the Monday schedule.** The version merged on 2027-01-01
+> would most likely not have started on GitHub; the section on the agent's tools
+> says why.
 >
 > The shape before it -- two jobs, no MCP server in the agent's job, published
 > rather than committed, the agent holding a shell -- was verified end to end
@@ -256,9 +257,14 @@ digests from the lists Anthropic and Bun sign, and refuses a list that is not
 signed by the key each of them publishes. A digest that changes for a version
 that did not is a replaced file.
 
-The feed file is several megabytes of indented JSON with sorted keys, one value
-to a line, so the agent reads it in pages and searches it with Grep. The prompt
-says so, and hands it the date, which it used to ask the shell for.
+The feed file is indented JSON with sorted keys, one value to a line, and it is
+large: 94 to 128 MB in the five scheduled runs from 2026-11-30 to 2026-12-28,
+most of it Q-Feeds' addresses. That is millions of lines, more than the agent
+could page through, so the prompt tells it to read the digest (below) first, to
+find things in the feed file with Grep, and to read only around what it finds.
+Until 2027-01-02 the prompt called the file "several megabytes" and said to read
+it first, a page at a time. The prompt also hands the agent the date, which it
+used to ask the shell for.
 
 A shell was also how the agent counted. The first rehearsal without one made 85
 searches, could give the number of threat names only as "at least 32", and could
@@ -272,8 +278,10 @@ fixed script and it counts; it chooses and ranks nothing. A tally of more than
 the exact number of distinct values beside it. Where the digest and the feed
 file differ, the feed file is right, and the digest's first key says so.
 A second rehearsal, with the digest, wrote its report in 43 tool calls where
-the first took 130, and a third, with the limits above, in 35; each report
-passed the same checks. `--max-turns` went from 80 to 200 on the first figure.
+the first took 130, a third, with the limits above, in 35, and a fourth, with
+those limits and a feed file of 137 MB (the recorded data and made-up rows in
+Q-Feeds' form), in 25; each report passed the same checks. `--max-turns` went
+from 80 to 200 on the first figure.
 
 **The report is published and checked in a third job.** `verify` starts from its
 own checkout, holds no credential, runs no agent, and downloads the
@@ -313,7 +321,10 @@ fails if no such job is found rather than passing while guarding nothing. The
 check is `scripts/check_agent_isolation.py`, run as
 `python scripts/check_agent_isolation.py` from any directory, and
 `mcp/tests/test_agent_isolation.py` holds one test for each way round it that
-the script names. Until 2027-01-01 it was Python written inside `validate.yml`. `mcp/src/threat_intel_mcp/vault/env.py` makes the same point about
+the script names. That file, `test_report_workflow.py` and `test_agent_tools.py`
+run in the one job the branch rule on `main` requires, so a pull request that
+loosens what the agent can reach does not merge. Until 2027-01-01 the check was
+Python written inside `validate.yml`. `mcp/src/threat_intel_mcp/vault/env.py` makes the same point about
 environment variables generally, and a scheduled Actions job is a non-local
 deployment by its own definition.
 
