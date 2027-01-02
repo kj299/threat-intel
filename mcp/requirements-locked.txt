@@ -4,15 +4,19 @@
 # install and does not run.
 #
 # WHY: constraints-dev.txt fixes the versions, and a version is a name: the
-# file behind it is whatever the index serves on the day. Five jobs here hold
-# every feed credential while they install. This file fixes the bytes. It also
-# holds the build tool (hatchling and what it needs), which `pip install -e`
-# would otherwise fetch at its newest release into a build environment no pin
-# reaches.
+# file behind it is whatever the index serves on the day. Five jobs here go on
+# to run what they installed in a step that holds feed credentials: four hold
+# every one, and threatfox-prefetch holds the abuse.ch key. This file fixes the
+# bytes. It also holds the build tool (hatchling and what it needs), which
+# `pip install -e` would otherwise fetch at its newest release into a build
+# environment no pin reaches.
 #
 # USE (every workflow, in this order):
-#   python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
+#   python -m pip install --require-hashes --no-deps --only-binary :all: -r mcp/requirements-locked.txt
 #   python -m pip install --no-deps --no-build-isolation -e ./mcp
+#
+# --only-binary: the digest of each source archive is listed here too, and pip
+# runs a package's build script to install from one.
 #
 # REGENERATE, after changing constraints-dev.txt:
 #   python mcp/scripts/lock_requirements.py

@@ -8,14 +8,17 @@ would only surface at runtime. These tests exercise the assembled server.
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import re
 
+import httpx
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from pytest_httpx import HTTPXMock
 
 import threat_intel_mcp.server as server
+from threat_intel_mcp.adapters.base import AccountLimitError, UpstreamFormatError
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +82,8 @@ _CREDENTIALED_CVE_TOOLS = ["vulncheck_fetch_cves"]
 # supplies, so they are absent from _CVE_FEED_TOOLS and from fetch_all_cves
 # for exactly the reason VirusTotal is absent from the IOC feed lists.
 _ENRICHMENT_TOOLS = ["virustotal_enrich_iocs", "epss_enrich_cves", "osv_enrich_cves"]
+# The one adapter module whose name is not the first word of its tool's.
+_MODULE = {"cisa_kev_fetch_cves": "cisa_kev"}
 _ALL_TOOLS = (
     _SINGLE_FEED_TOOLS
     + _CVE_FEED_TOOLS
@@ -151,6 +156,22 @@ def test_vuln_sources_wired_with_distinct_breakers():
     assert not (ioc_breakers & {id(b) for b in breakers})
 
 
+# The environment variable each keyed tool's reason must name when it is not set.
+_NAMES_ITS_KEY = {
+    "qfeeds_fetch_iocs": "QFEEDS_API_KEY",
+    "abuseipdb_fetch_blocklist": "ABUSEIPDB_API_KEY",
+    "otx_fetch_iocs": "OTX_API_KEY",
+    "shodan_fetch_iocs": "SHODAN_API_KEY",
+    "greynoise_fetch_iocs": "GREYNOISE_API_KEY",
+    "anyrun_fetch_iocs": "ANYRUN_API_KEY",
+    "intel471_fetch_iocs": "INTEL471_API_KEY",
+    "censys_fetch_iocs": "CENSYS_API_ID",
+    "threatfox_fetch_iocs": "ABUSECH_AUTH_KEY",
+    "urlhaus_fetch_iocs": "ABUSECH_AUTH_KEY",
+    "pulsedive_fetch_iocs": "PULSEDIVE_API_KEY",
+}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", _CREDENTIALED_FEED_TOOLS)
 async def test_credentialed_tool_degrades_without_creds_no_network(
@@ -166,7 +187,10 @@ async def test_credentialed_tool_degrades_without_creds_no_network(
     assert result["coverage_ledger_entry"]["status"] == "unverified"
     assert result["record_count"] == 0
     assert result["iocs"] == []
-    assert "error" in result
+    # REGRESSION: URLhaus and Pulsedive said "upstream fetch failed:
+    # CredentialNotFoundError", which sends the reader to the vendor.
+    assert _NAMES_ITS_KEY[tool_name] in result["error"]
+    assert "upstream" not in result["error"]
     assert httpx_mock.get_requests() == []  # short-circuited before HTTP
 
 
@@ -334,6 +358,39 @@ async def test_single_feed_tool_degrades_on_upstream_http_error(
     assert result["coverage_ledger_entry"]["status"] == "unverified"
     assert result["record_count"] == 0
     assert "error" in result and result["error"], "degraded result must explain itself"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", _ALL_SINGLE_FEED_TOOLS + _ENRICHMENT_TOOLS)
+async def test_a_tool_says_what_this_package_says_of_a_failure_and_no_more(tool_name, monkeypatch):
+    """REGRESSION: a single-feed tool gave the name of the error's class alone,
+    where ``fetch_all_iocs`` repeated the words the adapter wrote for the reader.
+    Both now go through ``audit.safe_reason``: the message of this package's own
+    exception classes, a status code, and never a library's text, which quotes
+    the key and the address."""
+    secret = "https://vendor.test/?key=s3cret-in-the-address"
+    request = httpx.Request("GET", secret)
+    raised = {
+        UpstreamFormatError("Vendor answered with words written here"):
+            "UpstreamFormatError: Vendor answered with words written here",
+        AccountLimitError("Vendor returned HTTP 429"): "AccountLimitError: Vendor returned HTTP 429",
+        httpx.HTTPStatusError(secret, request=request, response=httpx.Response(503, request=request)):
+            "HTTPStatusError: HTTP 503",
+        httpx.ConnectError(secret): "ConnectError",
+        RuntimeError(secret): "RuntimeError",
+        TypeError(secret): "TypeError",
+    }
+    module = importlib.import_module(f"threat_intel_mcp.adapters.{_MODULE.get(tool_name) or tool_name.split('_')[0]}")
+    [kind] = [c for n, c in vars(module).items() if n.endswith("Adapter") and c.__module__ == module.__name__]
+    [adapter] = {id(v): v for v in vars(server).values() if isinstance(v, kind)}.values()
+    for exc, says in raised.items():
+        async def fails(*_args, _exc=exc, **_kwargs):
+            raise _exc
+
+        monkeypatch.setattr(adapter, "enrich" if tool_name in _ENRICHMENT_TOOLS else "fetch", fails)
+        result = await getattr(server, tool_name)(*([["x"]] if tool_name in _ENRICHMENT_TOOLS else []))
+        assert result["error"].endswith(f"failed: {says}"), (tool_name, result["error"])
+        assert "s3cret" not in str(result)
 
 
 @pytest.mark.asyncio
@@ -599,6 +656,19 @@ def test_runtime_text_names_every_registered_source():
         if source.name not in text
     ]
     assert not missing, f"registered sources the runtime text never names: {missing}"
+
+
+def test_no_runtime_text_promises_consulted_whatever_the_tool_returned():
+    """REGRESSION: the instructions and nine tools told a model that the ledger
+    "marks it consulted", where the same call returns `partial` for a list cut at
+    a limit and `unverified` for a feed that did not answer (R4)."""
+    texts = {t.name: t.description or "" for t in server.mcp._tool_manager.list_tools()}
+    texts["instructions"] = server.mcp._lowlevel_server.create_initialization_options().instructions
+    words = {name: set(re.findall(r"\w+", text)) for name, text in texts.items()}
+    naming = {name for name, said in words.items() if "consulted" in said}
+    assert "instructions" in naming and len(naming) > 10, "nothing was compared"
+    one_sided = sorted(name for name in naming if not {"partial", "unverified"} <= words[name])
+    assert one_sided == ["virustotal_enrich_iocs"], "that one speaks of the indicators looked up, and no others"
 
 
 def test_every_registered_tool_is_exposed_by_the_server():

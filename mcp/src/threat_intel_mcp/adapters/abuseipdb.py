@@ -11,11 +11,16 @@ which maps to the ``ABUSEIPDB_API_KEY`` environment variable in dev mode.
 API characteristics (as of 2026):
   - No pagination — single request returns up to 10,000 IPs
   - Query params: confidenceMinimum=90, limit=10000
+  - IPv4 and IPv6 addresses in one list, because ``ipVersion`` is not sent
+  - 5 requests a day for this endpoint on the free plan, then HTTP 429 until
+    midnight UTC (docs.abuseipdb.com, read 2027-01-02; the recorded answer
+    carries ``x-ratelimit-limit: 5``)
   - Cache TTL: 3600 seconds
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import time
@@ -27,7 +32,14 @@ import httpx
 from ..audit import log_tool_call, redact_url
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider, header_credential
-from .base import CappedAsyncClient, FetchResult, full_note, guard_parsed, read_json
+from .base import (
+    AccountLimitError,
+    CappedAsyncClient,
+    FetchResult,
+    full_note,
+    guard_parsed,
+    read_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +65,17 @@ def _map_confidence(score: int) -> str:
 def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
     """Map a single AbuseIPDB blacklist entry to an ioc_network dict.
 
-    Returns None if ``ipAddress`` is missing or empty.
+    Returns None if ``ipAddress`` is missing, empty or not an address. The type
+    is read from the address: every row was labelled IPv4, so each IPv6 row was
+    dropped later for not matching its label, and nothing said so.
     """
     ip = entry.get("ipAddress")
     if not ip:
+        return None
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        logger.debug("AbuseIPDB row has unparseable ipAddress, skipping: %r", ip)
         return None
 
     # Read, never converted blind: `int()` raises a ValueError that quotes what
@@ -71,7 +90,7 @@ def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any] | None:
     associated_threat = "abuse" if score >= 90 else "suspected_abuse"
 
     return {
-        "type": "IPv4",
+        "type": "IPv4" if addr.version == 4 else "IPv6",
         "value": ip,
         "confidence": confidence,
         "source": "AbuseIPDB",
@@ -155,6 +174,14 @@ class AbuseIPDBAdapter:
                 _BLACKLIST_URL,
                 params={"confidenceMinimum": 90, "limit": BLACKLIST_LIMIT},
             )
+            if resp.status_code == 429:
+                # Not a feed fault, and not worth a retry: it lasts until the
+                # day is over (the error taxonomy in ``base.py``).
+                raise AccountLimitError(
+                    "AbuseIPDB returned HTTP 429: today's requests for the "
+                    "blocklist are spent (5 a day on the free plan). The count "
+                    "starts again at midnight UTC."
+                )
             resp.raise_for_status()
             data = read_json(resp, "AbuseIPDB")
 

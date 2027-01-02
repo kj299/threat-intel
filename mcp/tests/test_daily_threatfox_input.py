@@ -1,6 +1,7 @@
 """Freshness and attribution gates for credential-free report ingestion."""
 
 import copy
+import hashlib
 from datetime import datetime, timezone
 import importlib.util
 from pathlib import Path
@@ -188,6 +189,11 @@ def archive(tmp_path, names, *, mode=0o100644, body=b"{}"):
     return path
 
 
+def digest_of(path):
+    """What GitHub's metadata says of this archive."""
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def test_archive_reads_exact_regular_member(tmp_path):
     assert (
         module.read_payload(archive(tmp_path, ["feed-data.json"]), archive=True)
@@ -195,9 +201,89 @@ def test_archive_reads_exact_regular_member(tmp_path):
     )
 
 
+def test_archive_reads_what_the_weekly_workflow_uploads(tmp_path):
+    """The workflow began to upload the agent's digest beside the feed data, and
+    the reader went on accepting one member: the runbook's manual fallback read
+    nothing, and no test held the two sides together."""
+    import yaml
+    import zipfile
+
+    path = Path(__file__).parents[2] / ".github/workflows/scheduled-report.yml"
+    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["prefetch"]["steps"]
+    [upload] = [s["with"] for s in steps if "upload-artifact@" in s.get("uses", "")]
+    assert upload["name"] == "feed-data"
+    names = [line.rsplit("/", 1)[-1] for line in upload["path"].split("\n") if line.strip()]
+    packed = tmp_path / "feed-data.zip"
+    with zipfile.ZipFile(packed, "w") as output:
+        for name in reversed(names):  # the reader must not go by position
+            info = zipfile.ZipInfo(name)
+            info.external_attr = 0o100644 << 16
+            output.writestr(info, name.encode())
+    assert module.read_payload(packed, archive=True) == b"feed-data.json"
+
+
+def test_archive_rejects_a_symlink_beside_the_feed_data(tmp_path):
+    import zipfile
+
+    packed = tmp_path / "feed-data.zip"
+    with zipfile.ZipFile(packed, "w") as output:
+        for name, mode in (("feed-data.json", 0o100644), ("feed-digest.json", 0o120777)):
+            info = zipfile.ZipInfo(name)
+            info.external_attr = mode << 16
+            output.writestr(info, b"{}")
+    with pytest.raises(module.ArtifactInputError, match="regular file"):
+        module.read_payload(packed, archive=True)
+
+
+def test_a_refused_archive_says_why(tmp_path, monkeypatch, capsys):
+    """"Input unreadable" stood for every cause, so the fallback's reader could
+    not tell a wrong archive from a broken one."""
+    import json
+    import sys
+
+    packed = archive(tmp_path, ["feed-data.json", "extra.json"])
+    for name, value in (("run", {}), ("artifact", {"digest": digest_of(packed)}), ("jobs", {})):
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    monkeypatch.setattr(sys, "argv", [
+        "consume_threatfox.py", "--archive", str(packed), "--expected-sha", "abc",
+        "--report-end", "2026-11-16T12:00:00Z",
+        *(a for n in ("run", "artifact", "jobs") for a in (f"--{n}", str(tmp_path / f"{n}.json"))),
+    ])
+    module.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "unverified"
+    assert result["reason"].startswith("Unexpected archive members; ")
+
+
+@pytest.mark.parametrize("artifact", [{"digest": "sha256:" + "0" * 64}, {"digest": None}, {}, []])
+def test_an_archive_github_did_not_store_is_refused(tmp_path, monkeypatch, capsys, artifact):
+    """REGRESSION: GitHub publishes each archive's SHA-256 in the metadata given here, and it was not read."""
+    import json
+    import sys
+
+    packed = archive(tmp_path, ["feed-data.json"])
+    for name, value in (("run", {}), ("artifact", artifact), ("jobs", {})):
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    monkeypatch.setattr(sys, "argv", [
+        "consume_threatfox.py", "--archive", str(packed), "--expected-sha", "abc",
+        "--report-end", "2026-11-16T12:00:00Z",
+        *(a for n in ("run", "artifact", "jobs") for a in (f"--{n}", str(tmp_path / f"{n}.json"))),
+    ])
+    module.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "unverified" and result["iocs"] == []
+    assert result["reason"].startswith("Archive digest did not match GitHub; ")
+
+
 @pytest.mark.parametrize(
     "names",
-    [["../feed-data.json"], ["/feed-data.json"], ["feed-data.json", "extra.json"]],
+    [
+        ["../feed-data.json"],
+        ["/feed-data.json"],
+        ["feed-data.json", "extra.json"],
+        ["feed-digest.json"],
+        ["feed-data.json", "feed-digest.json", "extra.json"],
+    ],
 )
 def test_archive_rejects_unexpected_paths_and_extra_members(tmp_path, names):
     with pytest.raises(module.ArtifactInputError):
@@ -315,6 +401,15 @@ async def test_producer_error_is_unverified_without_exception_payload(producer):
 def test_producer_refuses_literal_secret(producer, key):
     with pytest.raises(RuntimeError, match="Credential material"):
         producer.encode({"value": key}, key)
+
+
+@pytest.mark.parametrize("before, after", [("", "\n"), ("", "\r\n"), ("\t", "")])
+def test_producer_finds_a_key_stored_with_white_space(producer, before, after):
+    """The adapter sends the key without the white space around it, so that is the
+    spelling an answer repeats. Only the stored spelling was looked for."""
+    key = "synthetic-secret-echo"
+    with pytest.raises(RuntimeError, match="Credential material"):
+        producer.encode({"value": f"no such key: {key}"}, before + key + after)
 
 
 @pytest.mark.asyncio
@@ -580,7 +675,6 @@ async def test_oversized_prefetch_survives_consumer_cli_with_exact_counts(
 ):
     """A green run must yield usable partial evidence, without uncapping output."""
     from datetime import timedelta
-    import hashlib
     import json
     import subprocess
     import sys
@@ -643,6 +737,7 @@ async def test_oversized_prefetch_survives_consumer_cli_with_exact_counts(
     assert kept == ordered[:len(kept)]
 
     raw_archive = archive(tmp_path, ["feed-data.json"], body=bounded)
+    artifact["digest"] = digest_of(raw_archive)
     flags = []
     for label, value in (("run", run), ("artifact", artifact), ("jobs", jobs)):
         path = tmp_path / f"{label}.json"
@@ -684,7 +779,6 @@ async def test_oversized_prefetch_survives_consumer_cli_with_exact_counts(
 async def test_no_whole_record_fits_is_reported_unverified(
     inputs, producer, monkeypatch, tmp_path
 ):
-    import hashlib
     import json
     import subprocess
     import sys
@@ -719,6 +813,7 @@ async def test_no_whole_record_fits_is_reported_unverified(
     artifact["name"] = "threatfox-feed-data"
     jobs["jobs"][0]["name"] = "Fetch ThreatFox (holds credential; no agent)"
     raw_archive = archive(tmp_path, ["feed-data.json"], body=wire.encode())
+    artifact["digest"] = digest_of(raw_archive)
     flags = []
     for label, value in (("run", run), ("artifact", artifact), ("jobs", jobs)):
         path = tmp_path / f"{label}.json"

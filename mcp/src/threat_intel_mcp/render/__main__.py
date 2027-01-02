@@ -1,7 +1,7 @@
 """CLI: render skill output to HTML.
 
-    python -P -m threat_intel_mcp.render report.json -o overview.html   # executive overview
-    python -P -m threat_intel_mcp.render report.md -o report.html       # the markdown report, as a page
+    python -P -E -m threat_intel_mcp.render report.json -o overview.html   # executive overview
+    python -P -E -m threat_intel_mcp.render report.md -o report.html       # the markdown report, as a page
 
 The input type picks the renderer (``.md`` / ``.markdown`` is a report page,
 anything else is skill-output JSON for the executive overview); ``--format``
@@ -28,7 +28,7 @@ _REPORT_SUFFIXES = {".md", ".markdown"}
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -P -m threat_intel_mcp.render",
+        prog="python -P -E -m threat_intel_mcp.render",
         description=(
             "Render skill output to HTML: an executive overview from skill output JSON, "
             "or a self-contained page from a markdown report."

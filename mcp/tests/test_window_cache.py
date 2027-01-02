@@ -239,7 +239,7 @@ def _endless(request: httpx.Request) -> httpx.Response:
             "count": 212_702,
             # GreyNoise
             "data": page,
-            "scroll": "more",
+            "request_metadata": {"count": 212_702, "scroll": "more", "complete": False},
             # OTX
             "results": [{"name": "p", "indicators": []}] * otx.PAGE_SIZE,
             "next": "https://otx.alienvault.com/api/v1/pulses/subscribed?page=2",
@@ -265,8 +265,8 @@ def _endless(request: httpx.Request) -> httpx.Response:
     ],
 )
 async def test_a_fetch_that_stopped_at_its_page_limit_says_so(name, read, httpx_mock: HTTPXMock):
-    """GreyNoise read 300 of 212,702 hosts and reported a complete fetch. Said
-    again for a cached answer, which is no more complete than the first."""
+    """GreyNoise's recorded query matched 212,702 hosts, of which 300 are read.
+    Said again for a cached answer, which is no more complete than the first."""
     httpx_mock.add_callback(_endless, is_reusable=True)
     adapter = _fresh(name)
 

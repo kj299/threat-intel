@@ -53,7 +53,7 @@
     "kind": "feeds",
     "verification_status": "not_verified_in_this_environment",
     "last_verified_at": null,
-    "known_limitation": "Live verification and cassette recording require source access; integration remains available."
+    "known_limitation": "Live verification and cassette recording require source access; integration remains available. Censys has announced that the Search v2 API this adapter calls will be deprecated, with no end date given; the Censys Platform API (v3, access token) replaces it (vendor pages read 2027-01-02)."
   },
   "ThreatFox": {
     "tool": "threatfox_fetch_iocs",

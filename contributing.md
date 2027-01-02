@@ -77,7 +77,7 @@ grep -r "\[.*\](.*\.md)" *.md skills/ | grep -i CHANGELOG
 # Both should return lowercase filenames: contributing.md, changelog.md
 ```
 
-A document that shows how to start the server, the renderer or the custom-feed command shows the launch with `-P` (`python -P -m threat_intel_mcp`). `mcp/tests/test_entrypoint.py` fails on any maintained file that shows one without it: without the flag Python puts the folder it is started in first on its import path.
+A document that shows how to start the server, the renderer or the custom-feed command shows the launch with `-P` and `-E` (`python -P -E -m threat_intel_mcp`). `mcp/tests/test_entrypoint.py` fails on any maintained file that shows one without both: without `-P` Python puts the folder it is started in first on its import path, and `-E` ignores a `PYTHONPATH` that would put it back.
 
 **If you edited `SKILL.md`:**
 - Frontmatter must remain valid YAML between `---` fences with `name: cyber-threat-intel` and a `description` ≤1024 chars
@@ -89,8 +89,8 @@ A document that shows how to start the server, the renderer or the custom-feed c
 - If you add a source, verify it's tagged `[MUST]` or `[SHOULD]` identically in all three mirrored files CI compares line for line: `skills/cyber-threat-intel/references/source-matrix.md`, `skills/cyber-threat-intel/references/original-prompt.md` and `standalone/cyber-threat-intel-prompt.md`; also add any `[MUST]` source to the condensed list in `standalone/cyber-threat-intel-skill.md`, which promises the same `[MUST]` set and is not CI-compared
 - If you modify source coverage rules (R1-R6), update all references in `SKILL.md`, `references/`, `original-prompt.md`, `spec.yaml`, and both `standalone/` distributions
 
-**If you added a script to the skill, a skill, or an MCP server, or changed the server's launch line:**
-`scripts/check_agent_startup.py` refuses anything of this kind that `scripts/agent-startup-allow.json` does not list, so change the allow file in the same pull request, where a reviewer sees it.
+**If you added a file, a skill or an MCP server, or changed the server's launch line:**
+`scripts/check_agent_startup.py` refuses anything that `scripts/agent-startup-allow.json` does not list, so change the allow file in the same pull request, where a reviewer sees it. What may stand in each folder is under `folders`; some folders take every file of one kind (`docs/*.md`, `mcp/tests/test_*.py`), and a file there needs no line of its own. Run `python -I scripts/check_agent_startup.py` to see what is missing.
 
 **If you are adding a check to CI, or changing `scheduled-report.yml`'s jobs:**
 Write the check as a script under `scripts/` with tests under `mcp/tests/`, and start it from `validate.yml` in one line; `mcp/tests/test_agent_isolation.py` fails on a `run:` block over 120 lines and on any mention of the secrets context or a credential's name in that workflow. The branch rule on `main` requires one check, the first job of `validate.yml` ("JSON, YAML, and schema conformance"); the rule does not name the MCP test legs, so by it a pull request can merge with them red (read from the rule on 2027-01-01, not tried). Tests that must gate a merge therefore need a step in that job as well, as `test_agent_isolation.py`, `test_report_workflow.py` and `test_agent_tools.py` have, and the first of them fails if the job gains an `if:`, a `needs:` or a `continue-on-error:`, or the workflow's triggers change. The two checks that keep feed credentials out of the report agent's job are `scripts/check_agent_isolation.py`; run `python scripts/check_agent_isolation.py` after changing which job reads which secret. On 2027-01-01 GitHub held the `validate` run of a pull request until someone with write access approved it, after one of those checks had been rewritten inside the workflow file; a pull request that changes a workflow file may be held the same way, and only a maintainer can release it.
@@ -167,7 +167,7 @@ Applies to enterprise_soc and red_team personas.
 
 fix: correct NIST CSF mapping for incident response section
 
-Updates compliance mapping reference from ID.RA-1 to RS.AN-2 per NIST CSF 2.0 specification.
+Updates compliance mapping reference from ID.RA-01 to RS.MA-02 per NIST CSF 2.0 specification.
 
 docs: clarify source coverage protocol in README
 

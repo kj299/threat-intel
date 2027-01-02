@@ -10,6 +10,7 @@ from pathlib import Path
 from consume_threatfox import (
     MAX_ARTIFACT_BYTES,
     ArtifactInputError,
+    check_archive,
     read_payload,
     stamp,
 )
@@ -118,10 +119,13 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:
-        raw = read_payload(args.archive or args.payload, archive=bool(args.archive))
-        result = consume(json.loads(raw), *[
+        run, artifact, jobs = [
             json.loads(getattr(args, name).read_text()) for name in ("run", "artifact", "jobs")
-        ], report_end=stamp(args.report_end), expected_sha=args.expected_sha)
+        ]
+        if args.archive:
+            check_archive(args.archive, artifact)
+        raw = read_payload(args.archive or args.payload, archive=bool(args.archive))
+        result = consume(json.loads(raw), run, artifact, jobs, report_end=stamp(args.report_end), expected_sha=args.expected_sha)
         result["source_payload_sha256"] = hashlib.sha256(raw).hexdigest()
         encoded = json.dumps(result, separators=(",", ":"))
         if len(encoded.encode()) > MAX_ARTIFACT_BYTES:

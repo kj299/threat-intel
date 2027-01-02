@@ -67,7 +67,7 @@ Claude receives ioc_network[] / vuln records[] + coverage_ledger, cites sources 
 | Feodo Tracker adapter + `feodo_fetch_iocs` (abuse.ch botnet C2 IPs; same key, optional) | ✅ #212 |
 | Pulsedive adapter + `pulsedive_fetch_iocs` (`PULSEDIVE_API_KEY`; one page per fetch — free tier is 50 req/day) | ⚠️ #215 — built, but the first real call returned HTTP 429 on request one of one; Explore may be paid-only |
 | ThreatFox moved to the authenticated JSON `get_iocs` API (shared `Auth-Key` required) after the legacy CSV export began answering HTTP 410 (#241) | ✅ #248 |
-| Executive HTML renderer (`python -P -m threat_intel_mcp.render`) | ✅ #110 |
+| Executive HTML renderer (`python -P -E -m threat_intel_mcp.render`) | ✅ #110 |
 | Markdown report renderer (same command, needs the `report` extra) | ✅ |
 | Time ranges in hours, days, weeks and months, with a note when a feed gives less ([below](#time-ranges)) | ✅ #287, #288 |
 | ANY.RUN TAXII/STIX adapter + `anyrun_fetch_iocs` | ✅ Phase 2 (deferred item) |
@@ -115,11 +115,13 @@ holds the SHA-256 of every file of every pinned release, the build tool
 included, and each workflow runs:
 
 ```bash
-python -m pip install --require-hashes --no-deps -r requirements-locked.txt
+python -m pip install --require-hashes --no-deps --only-binary :all: -r requirements-locked.txt
 python -m pip install --no-deps --no-build-isolation -e .
 ```
 
-The same two commands work locally on Linux. After changing
+`--only-binary :all:` makes pip take built files only: the digests of the source
+archives are in the file too, and installing from one runs that package's build
+script. The same two commands work locally on Linux. After changing
 `constraints-dev.txt`, run `python scripts/lock_requirements.py` to rewrite the
 locked file (it asks PyPI for the digests) and read the diff: a digest that
 changes for a version that did not is a replaced file.
@@ -154,19 +156,17 @@ cp .env.example .env
 set -a; . ./.env; set +a
 ```
 
-**Three routes, and why the file alone does nothing.** The credential provider reads `os.environ` of the *MCP server* process ([`vault/env.py`](src/threat_intel_mcp/vault/env.py)), and that process is a child of `claude`. No code here reads `.env` — it is a place to keep keys, not a mechanism. So pick one:
+**Two routes, and why the file alone does nothing.** The credential provider reads `os.environ` of the *MCP server* process ([`vault/env.py`](src/threat_intel_mcp/vault/env.py)), and that process is a child of `claude`. No code here reads `.env` — it is a place to keep keys, not a mechanism. So pick one:
 
-1. **Put them in the registration.** Most reliable: it does not depend on which shell you launch from.
+1. **Put them in your own registration.** Most reliable: it does not depend on which shell you launch from. The values are kept as plain text in `~/.claude.json`, and the command line stays in your shell's history. Never add `--scope project` to it: that writes them to the project's `.mcp.json`, which is meant to be committed.
 
    ```bash
    claude mcp add threat-intel \
      -e ABUSEIPDB_API_KEY=... -e OTX_API_KEY=... -e NVD_API_KEY=... \
-     -- python -P -m threat_intel_mcp
+     -- python -P -E -m threat_intel_mcp
    ```
 
 2. **Export, then launch Claude Code from that same shell**, so the server inherits them — the `set -a` line above, followed by `claude`.
-
-3. **Write the `env` block by hand** in your MCP config, as below.
 
 Whichever you choose, **Actions secrets are not one of them**: they exist only inside a running workflow, and the job that runs the prompt (`scheduled-report.yml`'s `generate`) is deliberately denied feed credentials, with CI enforcing it. See [why feed keys are isolated](../docs/report-runbook.md#feed-credentials-do-not-go-in-this-workflow).
 
@@ -182,12 +182,12 @@ pytest
 
 ### 4. Wire into Claude Code
 
-Register the server with Claude Code. The `-e` flags put the keys in the registration itself, which is the most reliable route because the server is launched as a child process of `claude` and inherits only what that process has:
+Register the server with Claude Code. The `-e` flags put the keys in the registration itself, in your own `~/.claude.json`, which is the most reliable route because the server is launched as a child process of `claude` and inherits only what that process has:
 
 ```bash
 claude mcp add threat-intel \
   -e ABUSEIPDB_API_KEY=... -e OTX_API_KEY=... -e NVD_API_KEY=... \
-  -- python -P -m threat_intel_mcp
+  -- python -P -E -m threat_intel_mcp
 ```
 
 > **Launch it as a module, not by bare command name.** `pip install` puts the
@@ -195,57 +195,54 @@ claude mcp add threat-intel \
 > which is often *not* on `PATH` — notably with Windows Store Python, where it
 > lands under `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_*\
 > LocalCache\local-packages\Python3x\Scripts`. Registration then succeeds while
-> the host reports **`Failed to connect`** (issue #76). `python -P -m
+> the host reports **`Failed to connect`** (issue #76). `python -P -E -m
 > threat_intel_mcp` resolves through the interpreter, so it works wherever the
 > package is installed:
 >
 > ```bash
-> claude mcp add threat-intel -- python -P -m threat_intel_mcp
+> claude mcp add threat-intel -- python -P -E -m threat_intel_mcp
 > ```
 >
-> **Keep the `-P`.** `python -m` alone puts the working directory first on the
-> import path, and the server starts in whatever folder the session was opened
-> in, so a `threat_intel_mcp.py` or a look-alike package folder in a cloned
-> repository would be loaded in place of the installed code, in the process
-> that holds your feed keys. `-P` (Python 3.11+) leaves that folder off the
-> import path. It also means the package must be installed (`pip install`):
-> a source folder alone is no longer enough.
+> **Keep the `-P` and the `-E`.** `python -m` alone puts the working directory
+> first on the import path, and the server starts in whatever folder the session
+> was opened in, so a `threat_intel_mcp.py` or a look-alike package folder in a
+> cloned repository would be loaded in place of the installed code, in the
+> process that holds your feed keys. `-P` (Python 3.11+) leaves that folder off
+> the import path. `-E` makes Python ignore `PYTHONPATH`, which can put it back:
+> an empty part in that variable means the working directory, and the common
+> profile line `export PYTHONPATH=$PYTHONPATH:/some/dir` leaves one when the
+> variable was not set before. Both mean the package must be installed
+> (`pip install`): a source folder alone is no longer enough.
 >
-> If you installed into a virtualenv, point at that interpreter explicitly
-> (`.venv/bin/python`, or `.venv\Scripts\python.exe` on Windows) so the server
-> starts with the environment the package is actually installed in.
+> If you installed into a virtualenv, name that interpreter by its **full**
+> path, so the server starts with the environment the package is actually
+> installed in. From `mcp/`, with the virtualenv in `mcp/.venv`:
+>
+> ```bash
+> claude mcp add threat-intel -- "$PWD/.venv/bin/python" -P -E -m threat_intel_mcp
+> ```
+>
+> On Windows, `(Resolve-Path .venv\Scripts\python.exe).Path` gives it. Do not
+> register a relative path: it is looked up in the folder each session is opened
+> in, so a file of that name in a cloned repository would be started with your
+> keys.
 
-`--scope project` writes `.mcp.json` in the repo instead of your user config. Equivalent JSON, if you prefer to write the config by hand:
+The same entry as JSON, for a configuration written by hand:
 
 ```json
 {
   "mcpServers": {
     "threat-intel": {
       "command": "python",
-      "args": ["-P", "-m", "threat_intel_mcp"],
-      "env": {
-        "QFEEDS_API_KEY": "your-qfeeds-key",
-        "ABUSEIPDB_API_KEY": "your-abuseipdb-key",
-        "VIRUSTOTAL_API_KEY": "your-virustotal-key",
-        "OTX_API_KEY": "your-otx-key",
-        "SHODAN_API_KEY": "your-shodan-key",
-        "GREYNOISE_API_KEY": "your-greynoise-key",
-        "ANYRUN_API_KEY": "API-Key your-anyrun-token",
-        "INTEL471_EMAIL": "you@example.com",
-        "INTEL471_API_KEY": "your-intel471-key",
-        "CENSYS_API_ID": "your-censys-id",
-        "CENSYS_API_SECRET": "your-censys-secret",
-        "NVD_API_KEY": "your-nvd-key",
-        "VULNCHECK_API_KEY": "your-vulncheck-key",
-        "ABUSECH_AUTH_KEY": "your-abusech-auth-key",
-        "PULSEDIVE_API_KEY": "your-pulsedive-key"
-      }
+      "args": ["-P", "-E", "-m", "threat_intel_mcp"]
     }
   }
 }
 ```
 
-Omit keys you don't have — the server runs with however many feeds are configured.
+It holds no key, and the server needs none there: it inherits the environment of the `claude` process that starts it. `--scope project` writes the entry to the project's `.mcp.json`, which Claude Code means a team to commit. **Never put a key in that file**, by hand or with `-e`: both end up in it as plain text, and the next commit publishes them.
+
+Leave out keys you don't have — the server runs with however many feeds are configured.
 
 ### 5. Use with the threat-intel skill
 
@@ -281,7 +278,7 @@ Every feed tool takes `time_range`: a number and `m` (minutes), `h`, `d`, `w` or
 | An API you added | Applies it when its settings have a `time` block, up to `max_days` |
 | Every other feed | Returns its current list, whatever is asked |
 
-When a feed's own limit, or a page or row limit, gives less than there is, `partial_failure` says so and the source is `partial`. That is the usual state of GreyNoise and AbuseIPDB, and always Pulsedive's.
+When a feed's own limit, or a page or row limit, gives less than there is, `partial_failure` says so and the source is `partial`. That is the usual state of GreyNoise, AbuseIPDB and URLhaus, and always Pulsedive's. A feed's own tool and `fetch_all_iocs` give the same status for the same fetch.
 
 ## Vault Credentials (Phase 2)
 
@@ -340,16 +337,16 @@ key name — the provider reads field `api_key` from the secret at
   "mcpServers": {
     "threat-intel": {
       "command": "python",
-      "args": ["-P", "-m", "threat_intel_mcp"],
+      "args": ["-P", "-E", "-m", "threat_intel_mcp"],
       "env": {
-        "VAULT_ADDR": "https://vault.example.com:8200",
-        "VAULT_ROLE_ID": "your-role-id",
-        "VAULT_SECRET_ID": "your-secret-id"
+        "VAULT_ADDR": "https://vault.example.com:8200"
       }
     }
   }
 }
 ```
+
+The role ID and the secret ID read every key the role may read, so they are not in the entry: export them in the shell that starts `claude`, as above. The rule for a project's `.mcp.json` holds for them as it does for a feed key.
 
 ## Implementing a paid-subscription feed adapter
 
@@ -384,7 +381,7 @@ An adapter signals four different failures with different exception classes, and
 | Upstream refuses the **account** (quota spent, plan excludes the endpoint) | `AccountLimitError` (a `RuntimeError` subclass in `base.py`) | degrade → `unverified` | non-retryable; the weekly live check xfails it |
 | **Upstream / transient** (HTTP error, **malformed 200 body**, parse failure) | `UpstreamError` or a subclass (`UpstreamFormatError`, `UpstreamStatusError`), an `httpx` error, … (anything else) | degrade → `unverified` | retryable; backoff + breaker engage |
 
-**The trap:** a malformed upstream body (a 200 with an unexpected shape) is the *last* row, **not** the first — never raise `ValueError` for it, or the tool re-raises and crashes instead of degrading. Raise `UpstreamFormatError`, a `RuntimeError` subclass (or let the underlying `httpx`/parse exception propagate). What the failure says is part of the contract too: the fan-out, the prefetch and the logs describe a failure with `audit.safe_reason`, which repeats the message of an exception class defined in this package and, for anything else, gives the class name alone (an HTTP status error: its status code). So write the message from fixed words, a source name, a count or a status code, never from the response or another library's text. See `adapters/cisa_kev.py::_parse_catalog` for the reference pattern; `tests/test_server_smoke.py` has a parametrized guard that every single-feed tool degrades — never raises — when its upstream returns a malformed body.
+**The trap:** a malformed upstream body (a 200 with an unexpected shape) is the *last* row, **not** the first — never raise `ValueError` for it, or the tool re-raises and crashes instead of degrading. Raise `UpstreamFormatError`, a `RuntimeError` subclass (or let the underlying `httpx`/parse exception propagate). What the failure says is part of the contract too: the fan-out, the tools that ask one source, the prefetch and the logs describe a failure with `audit.safe_reason`, which repeats the message of an exception class defined in this package and, for anything else, gives the class name alone (an HTTP status error: its status code). So write the message from fixed words, a source name, a count or a status code, never from the response or another library's text. See `adapters/cisa_kev.py::_parse_catalog` for the reference pattern; `tests/test_server_smoke.py` has a parametrized guard that every single-feed tool degrades — never raises — when its upstream returns a malformed body.
 
 ### Worked example: Q-Feeds (a real paid feed already in this repo)
 
@@ -487,9 +484,8 @@ Base URL and auth below were read from each vendor's **official SDK source** (Gi
 | AbuseIPDB (T3) | free + paid tiers | `https://api.abuseipdb.com/api/v2` | header `Key` | **implemented** — `abuseipdb.py` |
 | AlienVault OTX (T3) | free/commercial pulses | `https://otx.alienvault.com` | header `X-OTX-API-KEY` | **implemented** — `otx.py`; SDK `AlienVault-OTX/OTX-Python-SDK` |
 | GreyNoise (T3) | Enterprise / GNQL subscription | `https://api.greynoise.io/v3/gnql` | header `key` | **implemented** — `greynoise.py`; SDK `pygreynoise` |
-| Censys (T3) | paid Search/Platform tiers | `https://search.censys.io/api/v2/hosts/search` | HTTP Basic (API ID + secret) | **implemented** — `censys.py` |
+| Censys (T3) | paid Search/Platform tiers | `https://search.censys.io/api/v2/hosts/search` | HTTP Basic (API ID + secret) | **implemented** — `censys.py`. Censys has announced that this Search v2 API will be deprecated and names the Platform API (`api.platform.censys.io/v3`, access token) as its successor; no end date was found (vendor pages read 2027-01-02) |
 | ONYPHE (T2) | subscription | `https://www.onyphe.io/api/v2` | `apikey` param | SDK `sebdraven/pyonyphe` |
-| BinaryEdge (T2) | subscription | `https://api.binaryedge.io/v2` | header `X-Key` | SDK `Te-k/pybinaryedge` |
 | Intelligence X (T3) | subscription | `https://2.intelx.io` | header `x-key` | SDK `IntelligenceX/SDK` |
 | Intel 471 (T7) | subscription | `https://api.intel471.com/v1/indicators/stream` | HTTP Basic (email + key) | **implemented** — `intel471.py` |
 | Any.Run (T9) | subscription | `https://api.any.run/v1/feeds/taxii2/...` | header `Authorization` | **implemented** — `anyrun.py` |
@@ -533,7 +529,7 @@ Rotate a feed's credential without downtime:
 
 1. **Issue** the new key in the provider's console (most allow two live keys during overlap).
 2. **Store** it: env mode — update the env var and restart the server; Vault mode — `vault kv put secret/<adapter>/api_key api_key=<new-key>` (KV v2 keeps the prior version, so rollback is `vault kv rollback -mount=secret -version=<n> <adapter>/api_key`). Multi-field protocol creds rotate the same way, key by key.
-3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`; GreyNoise and AbuseIPDB: `partial` whenever there is more than their limit reads, which is the usual case), not `unverified`.
+3. **Verify** with `list_available_feeds` (`credential_configured: true`) and a `fetch_all_iocs` call — the rotated source should return `consulted` (Pulsedive: always `partial`; GreyNoise, AbuseIPDB and URLhaus: `partial` whenever there is more than their limit reads, which is the usual case), not `unverified`.
 4. **Revoke** the old key once traffic is confirmed on the new one.
 
 The server fetches credentials lazily per client, so Vault rotations are picked up on the next fetch without a restart; env-var rotations require a restart.
@@ -543,7 +539,7 @@ The server fetches credentials lazily per client, so Vault rotations are picked 
 ```
 src/threat_intel_mcp/
 ├── server.py              MCP entrypoint; tool registration (24 tools)
-├── __main__.py            python -P -m threat_intel_mcp (the documented launch form)
+├── __main__.py            python -P -E -m threat_intel_mcp (the documented launch form)
 ├── vault/
 │   ├── base.py            CredentialProvider protocol + error types
 │   ├── env.py             EnvCredentialProvider (env vars; dev only)
@@ -556,11 +552,11 @@ src/threat_intel_mcp/
 ├── render/
 │   ├── executive.py       enterprise_executive output -> self-contained HTML
 │   ├── report.py          markdown report -> self-contained HTML (needs the `report` extra)
-│   └── __main__.py        python -P -m threat_intel_mcp.render
+│   └── __main__.py        python -P -E -m threat_intel_mcp.render
 ├── custom/                The operator's own APIs, from a settings file (docs/add-your-own-api.md)
 │   ├── config.py          Reads and checks the file; what a file can and cannot do
 │   ├── adapter.py         Calls the API: sign-in, paging, field mapping, lookups
-│   ├── __main__.py        python -P -m threat_intel_mcp.custom example | check | try
+│   ├── __main__.py        python -P -E -m threat_intel_mcp.custom example | check | try
 │   ├── custom_feeds.schema.json   The settings file's schema
 │   └── custom_feeds.example.json  One feed of each kind to start from
 ├── adapters/
@@ -650,7 +646,8 @@ tests/
 ├── test_misp_zmq.py       MISP ZeroMQ subscriber tests
 ├── test_executive_render.py  Executive HTML renderer tests
 ├── test_entrypoint.py     Entry-point tests (the __main__ module); a module planted in the folder
-│                          a launch starts in is not what runs; no document shows a launch without -P
+│                          a launch starts in is not what runs, PYTHONPATH set or not; no document shows a
+│                          launch without -P and -E, or registers a relative interpreter path
 ├── test_credential_hygiene.py  A key with stray white space or a line break reaches no result, log or artifact
 ├── test_upstream_text.py  Text a feed sends never becomes an error message or a note
 ├── test_enrichment_bounds.py  EPSS, OSV and VirusTotal output is cleaned and bounded; identifiers are checked
@@ -682,10 +679,11 @@ Schema contract: `ioc_network` objects from this server validate against the def
 ## Rendering a markdown report
 
 The skill and the weekly workflow emit a markdown report. To view it as one
-self-contained HTML page (needs `pip install -e ".[report]"`, run in `mcp/`):
+self-contained HTML page (needs
+`pip install -e ".[report]" -c constraints-dev.txt`, run in `mcp/`):
 
 ```bash
-python -P -m threat_intel_mcp.render 2026-10-28-threat-intel.md -o report.html
+python -P -E -m threat_intel_mcp.render 2026-10-28-threat-intel.md -o report.html
 ```
 
 The report text derives from untrusted feeds, so the renderer treats it as
@@ -701,7 +699,7 @@ The skill emits markdown plus structured `risk_dashboard` / `financial_impact` /
 the `enterprise_executive` persona advertises (issue #110):
 
 ```bash
-python -P -m threat_intel_mcp.render report.json -o overview.html
+python -P -E -m threat_intel_mcp.render report.json -o overview.html
 ```
 
 One self-contained landscape page — no external stylesheet, script, font or
@@ -741,11 +739,13 @@ adapter = MISPZMQAdapter(endpoint="tcp://your-misp-host:50000", window_seconds=5
 result = await adapter.fetch(time_range="7d")
 ```
 
-Install the extra: `pip install -e ".[zmq]"`.
+Install the extra, in `mcp/`: `pip install -e ".[zmq]" -c constraints-dev.txt`.
 
-**This adapter uses no credentials.** MISP's ZeroMQ interface has no
-authentication — the official documentation states the channel "is available to
-localhost only," relying on network isolation. It therefore exercises **none** of
+**This adapter uses no credentials.** MISP's ZeroMQ publisher asks for none unless
+a user name is set (`ZeroMQ_username` and `ZeroMQ_password`, in MISP 2.4 and 2.5).
+With one set it refuses this adapter, which reads nothing and says so in
+`partial_failure`. Those credentials are not sent encrypted, so keep the channel on
+a private network either way. The adapter therefore exercises **none** of
 the credential bundles in `vault/protocols.py`. A working ZeroMQ adapter is not
 evidence that the protocol credential path works; that stays unexercised until a
 feed with real auth appears.
@@ -758,9 +758,10 @@ Three details worth knowing, each read from MISP's own source rather than assume
 - **`to_ids` is a string** `"1"`/`"0"`, and it is MISP's own flag for "actionable
   for detection". A truthiness check treats `"0"` as True and emits every piece
   of context as a blockable indicator.
-- **`misp_json_self` is a per-minute keep-alive.** It carries no indicators but
+- **`misp_json_self` is a keep-alive**, published when MISP has had nothing else to
+  publish for ten seconds. It carries no indicators but
   distinguishes "connected, quiet" from "never connected" when
-  `window_seconds` is at least 61 (at the default 5 both return nothing) — the transport-level
+  `window_seconds` is at least 30 (at the default 5 both return nothing) — the transport-level
   form of the empty-parse distinction in #106.
 
 **No endpoint is committed.** MISP's own default is `tcp://127.0.0.1:50000`, but
@@ -772,7 +773,7 @@ are missed. A background subscriber draining into a buffer would capture
 everything at the cost of this server's first long-lived task; that is a
 deliberate follow-up, not an oversight.
 
-**Bounded intake.** The channel has no authentication, so whoever is at the other end is the feed, and each limit in `misp_zmq.py` is a limit on what that end can make this process hold: the socket refuses a frame over `MAX_FRAME_BYTES` and holds at most `MAX_QUEUED_FRAMES` for the reader, and a window keeps at most `MAX_RECORDS` records or `MAX_HELD_BYTES` of them. A window that stops at a limit, or whose connection the socket closed and did not reopen, says so in `partial_failure`. An attribute whose value is too long yields no indicator: a clipped value is another indicator (R3).
+**Bounded intake.** Nothing proves to the adapter who is at the other end, so whoever is there is the feed, and each limit in `misp_zmq.py` is a limit on what that end can make this process hold: the socket refuses a frame over `MAX_FRAME_BYTES` and holds at most `MAX_QUEUED_FRAMES` for the reader, and a window keeps at most `MAX_RECORDS` records or `MAX_HELD_BYTES` of them. A window that stops at a limit, or whose connection the socket closed and did not reopen, says so in `partial_failure`. An attribute whose value is too long yields no indicator: a clipped value is another indicator (R3).
 
 ## Daily ThreatFox producer
 

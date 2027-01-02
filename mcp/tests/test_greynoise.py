@@ -3,7 +3,9 @@
 Uses pytest-httpx to intercept HTTP calls — no live network access in CI.
 The mock GNQL response covers both record forms (nested
 ``internet_scanner_intelligence`` and flat) plus non-malicious and IP-less
-records that must be skipped.
+records that must be skipped. Its envelope is the recorded one: the paging
+fields stand in ``request_metadata`` (tests/cassettes/greynoise.yaml, replayed
+in test_cassette_playback.py).
 """
 
 from __future__ import annotations
@@ -39,8 +41,7 @@ def _params(query: str = "classification:malicious last_seen:7d") -> dict:
 
 
 _MOCK_RESPONSE = {
-    "complete": True,
-    "count": 4,
+    "request_metadata": {"complete": True, "count": 4},
     "data": [
         {  # nested form, malicious → emitted
             "ip": "45.83.66.65",
@@ -154,7 +155,7 @@ class TestFetch:
         httpx_mock.add_response(
             url=_GNQL_URL,
             match_params=_params("classification:malicious last_seen:90d"),
-            json={"data": [], "complete": True},
+            json={"data": [], "request_metadata": {"complete": True}},
         )
         result = await adapter.fetch(time_range="3mo")
         assert result.record_count == 0
@@ -205,15 +206,14 @@ class TestFetch:
     ):
         monkeypatch.setattr(gn_mod, "PAGE_SIZE", 2)
         page1 = {
-            "complete": False,
-            "scroll": "SCROLL2",
+            "request_metadata": {"complete": False, "scroll": "SCROLL2"},
             "data": [
                 {"ip": "1.1.1.1", "classification": "malicious"},
                 {"ip": "2.2.2.2", "classification": "malicious"},
             ],
         }
         page2 = {
-            "complete": True,
+            "request_metadata": {"complete": True},
             "data": [{"ip": "3.3.3.3", "classification": "malicious"}],
         }
         httpx_mock.add_response(
@@ -228,3 +228,55 @@ class TestFetch:
         )
         result = await adapter.fetch(time_range="7d")
         assert result.record_count == 3
+        assert result.partial_failure == []
+
+    @pytest.mark.asyncio
+    async def test_a_short_page_is_not_the_last_one_unless_greynoise_says_so(
+        self, adapter, httpx_mock: HTTPXMock
+    ):
+        def answer(request: httpx.Request) -> httpx.Response:
+            last = "scroll" in request.url.params
+            ip = "2.2.2.2" if last else "1.1.1.1"
+            return httpx.Response(200, json={
+                "data": [{"ip": ip, "classification": "malicious"}],
+                "request_metadata": {"complete": last, "scroll": "S", "count": 2},
+            })
+
+        httpx_mock.add_callback(answer, is_reusable=True)
+        result = await adapter.fetch(time_range="7d")
+        assert [i["value"] for i in result.iocs] == ["1.1.1.1", "2.2.2.2"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("later", "reason"),
+        [
+            (httpx.Response(429, text="spent: " + _API_KEY), "HTTPStatusError: HTTP 429"),
+            (httpx.Response(200, text="<html>"), "UpstreamFormatError"),
+            (httpx.ReadTimeout("no answer for " + _API_KEY), "ReadTimeout"),
+        ],
+    )
+    async def test_a_later_page_that_fails_keeps_the_pages_before_it(
+        self, adapter, httpx_mock: HTTPXMock, later, reason
+    ):
+        """Page 1 was read. Losing it because page 2 was refused would report
+        nothing where 1 of 300 hosts is known."""
+        first = {
+            "data": [{"ip": "1.1.1.1", "classification": "malicious"}],
+            "request_metadata": {"complete": False, "scroll": "SCROLL2", "count": 300},
+        }
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if "scroll" not in request.url.params:
+                return httpx.Response(200, json=first)
+            if isinstance(later, Exception):
+                raise later
+            return later
+
+        httpx_mock.add_callback(answer, is_reusable=True)
+        for asked in (2, 4):  # not cached: a second call may well read them all
+            result = await adapter.fetch(time_range="7d")
+            assert [i["value"] for i in result.iocs] == ["1.1.1.1"]
+            [note] = result.partial_failure
+            assert "stopped at page 2" in note and reason in note and "the 1 records" in note
+            assert _API_KEY not in note
+            assert len(httpx_mock.get_requests()) == asked

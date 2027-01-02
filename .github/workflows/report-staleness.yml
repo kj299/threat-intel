@@ -45,7 +45,7 @@ jobs:
       # someone with triage rights on the repository.
       ALARM_LABEL: report-staleness-alarm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # need full history for the last reports/ commit date
           # Nothing here pushes or fetches again, and the token can write issues.

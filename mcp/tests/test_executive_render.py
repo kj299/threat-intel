@@ -7,6 +7,7 @@ the ones about provenance, redundant encoding, and sparse-week behaviour.
 
 from __future__ import annotations
 
+import copy
 import json
 import pathlib
 import re
@@ -14,6 +15,7 @@ import re
 import pytest
 
 from threat_intel_mcp.render import RISK_BANDS, render_executive_overview, risk_band
+from threat_intel_mcp.render.executive import _ALERT_STATUS
 
 EXAMPLES = (
     pathlib.Path(__file__).resolve().parents[2]
@@ -113,6 +115,25 @@ def test_trend_carries_a_word_not_just_an_arrow(rendered: str):
 def test_alert_level_carries_icon_and_label(rendered: str, executive_output: dict):
     level = executive_output["alert_level"]["level"].upper()
     assert f"ALERT: {level}" in rendered
+
+
+def test_the_banner_knows_the_schemas_alert_levels(executive_output: dict):
+    """The page knew low, guarded and severe, which the schema does not have, and
+    opened a quiet week with "ALERT: NORMAL", for which SKILL.md says no banner."""
+    schema = json.loads(
+        (EXAMPLES.parents[1] / "schemas" / "output.schema.json").read_text(encoding="utf-8")
+    )
+    levels = schema["definitions"]["alert_level"]["properties"]["level"]["enum"]
+    assert "normal" in levels
+    assert set(_ALERT_STATUS) == set(levels) - {"normal"}
+    for level in levels:
+        record = copy.deepcopy(executive_output)
+        record["alert_level"]["level"] = level
+        page = render_executive_overview(record)
+        if level == "normal":
+            assert 'class="alert"' not in page and "ALERT:" not in page
+        else:
+            assert f"ALERT: {level.upper()}" in page
 
 
 def test_model_supplied_colour_is_not_trusted(rendered: str, executive_output: dict):

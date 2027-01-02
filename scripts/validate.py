@@ -17,6 +17,7 @@ def main():
     workflow = yaml.safe_load((root / '.github/workflows/validate.yml').read_text())
     environment = os.environ.copy()
     environment.update(workflow.get('env', {}))
+    environment.update(workflow['jobs']['validate'].get('env', {}))
     environment['PATH'] = str(Path(sys.executable).parent) + os.pathsep + environment['PATH']
     for step in workflow['jobs']['validate']['steps']:
         if 'run' not in step or step.get('name', '').startswith('Install dependencies'):

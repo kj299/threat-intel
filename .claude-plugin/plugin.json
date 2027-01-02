@@ -24,6 +24,7 @@
       "command": "python",
       "args": [
         "-P",
+        "-E",
         "-m",
         "threat_intel_mcp"
       ]

@@ -8,7 +8,7 @@ This reference is defensive. It captures CWE chains as analysis — enabling con
 
 - A **CVE** is one named vulnerability in one product version. A **CWE** is the underlying weakness *type* (e.g. CWE-89 SQL Injection, CWE-502 Unsafe Deserialization). One CWE explains many CVEs.
 - Defenders who patch CVE-by-CVE play whack-a-mole. Defenders who recognize the **chain pattern** can place one control that neutralizes a whole class of future CVEs sharing that link.
-- MITRE's CWE research view (CWE-1000) formalizes chain relationships: a **Primary** weakness enables a **Resultant** weakness. A **Composite** requires several weaknesses present together. Threat-intel chains are mostly Primary→Resultant sequences mapped onto ATT&CK tactics.
+- MITRE's view CWE-1000 formalizes chain relationships: a **Primary** weakness enables a **Resultant** weakness. A **Composite** requires several weaknesses present together. Threat-intel chains are mostly Primary→Resultant sequences mapped onto ATT&CK tactics.
 
 ## CWE views & provenance (cite which view a link comes from)
 
@@ -16,12 +16,12 @@ Record `cwe_view` on each chain so a reviewer can trace where the relationship i
 
 | View | What it gives you | Use it for |
 |------|-------------------|------------|
-| **CWE-1000** Research Concepts | Full `CanPrecede` / `CanFollow` / `PeerOf` / `ChildOf` relationships between weaknesses | Establishing that a primary→resultant link is real, not assumed |
+| **CWE-1000** Complete Weakness Hierarchy (named Research Concepts until 2026-10-28) | Full `CanPrecede` / `CanFollow` / `PeerOf` / `ChildOf` relationships between weaknesses | Establishing that a primary→resultant link is real, not assumed |
 | **CWE-709** Named Chains | MITRE's curated, named chain relationships (e.g. *CWE-680: Integer Overflow → Buffer Overflow*) | Anchoring a chain to a recognized, pre-vetted sequence |
 | **CWE-1003** NVD mapping view | The CWE subset NVD assigns to CVEs | Mapping observed CVEs onto their weakness classes |
 | **CWE Top 25 + "On the Cusp"** | The most prevalent/impactful weaknesses for the year | Prioritizing which primary links to harden first |
 
-When a chain is taken from MITRE's named-chain catalog, set `chain_type: named_chain` and `cwe_view: CWE-709`. When it is inferred from campaign evidence using `CanPrecede` relationships, set `chain_type: primary_resultant` and `cwe_view: CWE-1000`.
+When a chain is taken from MITRE's named-chain catalog, set `chain_type: named_chain` and `cwe_view: CWE-709`. That catalog is short. In CWE 5.1 (2026-12-16) it holds three chains: CWE-680 (CWE-190 → CWE-119), CWE-690 (CWE-252 → CWE-476) and CWE-692 (CWE-184 → CWE-79). A chain with other links is not a named chain, however familiar it looks. When it is inferred from campaign evidence using `CanPrecede` relationships, set `chain_type: primary_resultant` and `cwe_view: CWE-1000`.
 
 ## Chain types
 
@@ -59,10 +59,12 @@ Each entry in `break_points[]` (the defensive payload — at least one per chain
 | Web app to RCE | primary_resultant | CWE-20 Improper Input Validation → CWE-89 SQLi → CWE-78 OS Command Injection | Parameterized queries at CWE-89 collapse the rest |
 | Auth to takeover | primary_resultant | CWE-287 Improper Authentication → CWE-269 Improper Privilege Management → CWE-502 Unsafe Deserialization | Least-privilege at CWE-269 caps blast radius |
 | SSRF to cloud creds | multi_branch | CWE-918 SSRF → CWE-200 Exposure of Sensitive Info → {CWE-522 Insufficiently Protected Credentials \| CWE-1391 Use of Weak Credentials} | Enforce IMDSv2 / egress filter at CWE-918 collapses both branches |
-| Supply-chain to persistence | primary_resultant | CWE-1357 Reliance on Untrusted Component → CWE-494 Download of Code Without Integrity Check → CWE-829 Inclusion of Functionality from Untrusted Sphere | Signature/integrity verification at CWE-494 |
-| Memory-safety (named) | named_chain (CWE-709) | CWE-190 Integer Overflow → CWE-787 Out-of-bounds Write → CWE-94 Code Injection | Bounds/overflow checks at CWE-190→787 boundary |
+| Supply-chain to persistence | primary_resultant | CWE-1357 Reliance on Insufficiently Trustworthy Component → CWE-494 Download of Code Without Integrity Check → CWE-829 Inclusion of Functionality from Untrusted Control Sphere | Signature/integrity verification at CWE-494 |
+| Memory-safety (CWE-680, Integer Overflow to Buffer Overflow) | named_chain (CWE-709) | CWE-190 Integer Overflow or Wraparound → CWE-119 Improper Restriction of Operations within the Bounds of a Memory Buffer | Checked size arithmetic at CWE-190, before the allocation |
 | File upload to webshell | primary_resultant | CWE-434 Unrestricted Upload → CWE-22 Path Traversal → CWE-98 PHP Remote File Inclusion | Content-type allowlist + execute-disabled upload dir at CWE-434 |
-| Deserialization to RCE | primary_resultant | CWE-20 Improper Input Validation → CWE-502 Unsafe Deserialization → CWE-913 Improper Control of Dynamically-Managed Resources | Reject untrusted serialized input / allowlist types at CWE-502 |
+| Deserialization to RCE | primary_resultant | CWE-20 Improper Input Validation → CWE-502 Unsafe Deserialization → CWE-913 Improper Control of Dynamically-Managed Code Resources | Reject untrusted serialized input / allowlist types at CWE-502 |
+
+Only the CWE-680 row is a chain MITRE lists. The other rows are patterns written for this reference: none of their links is a `CanPrecede` relation in CWE 5.1 (compared 2027-01-02). Do not use one of them under `cwe_chaining: catalog`; otherwise give it the `evidence_basis` its own evidence supports.
 
 The break-point column is the point: identify the **single link whose mitigation invalidates the largest downstream tail**, and prioritize that control.
 

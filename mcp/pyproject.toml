@@ -32,7 +32,7 @@ dependencies = [
 # pull a ZeroMQ binding. Installed by the operator who wires that transport.
 zmq = ["pyzmq>=26"]
 # Needed only to render a markdown report as an HTML page
-# (`python -P -m threat_intel_mcp.render report.md`). Imported lazily, so the server,
+# (`python -P -E -m threat_intel_mcp.render report.md`). Imported lazily, so the server,
 # the adapters and the executive renderer never load it.
 report = ["markdown-it-py>=3.0"]
 dev = [

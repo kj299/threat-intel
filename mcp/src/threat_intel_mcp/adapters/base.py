@@ -33,8 +33,8 @@ whether a single-feed tool **crashes** or **degrades**, and whether the fan-out
    endpoint) degrades the same way but is non-retryable — retrying cannot
    change an account fact and only spends budget.
 
-What a failure may say is part of the contract too. The fan-out, the prefetch
-and the logs describe a failure with ``audit.safe_reason``, which repeats the
+What a failure may say is part of the contract too. The fan-out, the tools that
+ask one source, the prefetch and the logs describe a failure with ``audit.safe_reason``, which repeats the
 message of an exception class defined in this package and, for anything else,
 gives the class name alone (an HTTP status error: its status code). So an
 adapter that wants its words read raises ``UpstreamError`` or a subclass
@@ -529,6 +529,15 @@ def capped_note(source: str, kept: int, pages: int, total: object = None) -> str
         f"{source}: stopped at its limit of {pages} pages with {kept:,}{of} records "
         "read; the rest of the time range is not covered"
     )
+
+
+def broken_off_note(source: str, page: int, reason: str, kept: int) -> str:
+    """The ``partial_failure`` line of a walk that ended at a page that failed.
+
+    For a page after the first: what was read before it is kept. ``reason`` is
+    ``audit.safe_reason``'s.
+    """
+    return f"{source}: stopped at page {page} ({reason}); the {kept:,} records read before it are kept"
 
 
 def full_note(source: str, limit: int) -> str:

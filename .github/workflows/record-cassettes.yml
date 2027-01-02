@@ -16,9 +16,12 @@ name: record-cassettes
 # compared against. Re-record when you want to, and review the diff.
 #
 # ─── SECRETS ─────────────────────────────────────────────────────────────────
-# The keyless feeds need no credentials and are the default. Recording a keyed feed puts a live credential in the runner
-# environment, so it is opt-in via the `include_keyed` input and only works if
-# the corresponding secrets are configured.
+# The keyless feeds need no credentials and are the default; `include_keyed` and
+# `feeds` choose which feeds are recorded, and a keyed one only works if its
+# secret is configured. They do NOT decide which keys reach the runner: every
+# configured key is in the environment of two steps on every run. "Record" needs
+# them for whatever is chosen (NVD and Feodo Tracker use theirs in a keyless run
+# too), and the scan after it looks for each of their values in what was written.
 #
 # tests/vcr_config.py scrubs credentials out of what gets written, and the
 # recorder scans its own output for credential-shaped strings before this
@@ -48,6 +51,8 @@ permissions:
 jobs:
   record:
     name: Record feed cassettes
+    if: github.ref == 'refs/heads/main'
+    environment: feeds
     runs-on: ubuntu-latest
     # A job with no limit runs for six hours, and this one holds every feed key
     # and a token that can push. Recording is one fetch per feed (NVD and
@@ -56,23 +61,25 @@ jobs:
     # runs show what the job takes.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install threat-intel-mcp (pinned)
         working-directory: mcp
         run: |
-          python -m pip install --require-hashes --no-deps -r requirements-locked.txt
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r requirements-locked.txt
           python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Record
         working-directory: mcp
         env:
-          # Keyless feeds need none of these; they are read only when a keyed
-          # feed is selected, and are empty unless configured.
+          # Every configured key is here on every run, whichever feeds are
+          # recorded (see SECRETS above); one that is not configured is empty.
           # The `|| secrets.X` fallbacks are this repository's actual secret
           # names; see scheduled-report.yml for why they are aliased rather
           # than renamed.
@@ -221,6 +228,10 @@ jobs:
           git checkout -B "$branch"
           git add mcp/tests/cassettes
           git commit -m "Record feed cassettes $(date -u +%Y-%m-%d)"
+          # The checkout kept no token on disk, where the packages and the
+          # recorder above could have read one. git asks gh for it here, and gh
+          # takes it from this step's GH_TOKEN.
+          gh auth setup-git
           git push --force -u origin "$branch"
 
           # With a reused branch, a PR may already exist — that is the normal

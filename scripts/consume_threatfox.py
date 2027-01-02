@@ -17,24 +17,46 @@ class ArtifactInputError(ValueError):
     """A fixed diagnostic safe to expose in the coverage ledger."""
 
 
-MAX_ARTIFACT_BYTES = 128 * 1024 * 1024
+# The weekly feed file was 94 to 128 MB in the seven runs from 2026-11-16 to
+# 2026-12-28 (128,220,188 bytes in the last), and the limit was 128 MiB
+# (134,217,728 bytes). Twice that leaves room and still bounds the read.
+# mcp/scripts/prefetch_daily_feeds.py writes up to the same size.
+MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
+# The daily producers upload the feed data alone; scheduled-report.yml adds the
+# counts its agent reads. The counts are not read here.
+ARCHIVE_MEMBERS = (["feed-data.json"], ["feed-data.json", "feed-digest.json"])
+
+
+def check_archive(path, artifact):
+    """Refuse an archive that is not the file GitHub stored.
+
+    GitHub publishes the SHA-256 of every artifact's archive in the metadata this
+    script is given anyway. Without the comparison the file could be any other
+    one with the right member name in it.
+    """
+    if path.stat().st_size > MAX_ARTIFACT_BYTES:
+        raise ArtifactInputError("Artifact exceeds 256 MiB input limit")
+    with path.open("rb") as stream:
+        found = hashlib.file_digest(stream, "sha256").hexdigest()
+    if not isinstance(artifact, dict) or artifact.get("digest") != f"sha256:{found}":
+        raise ArtifactInputError("Archive digest did not match GitHub")
 
 
 def read_payload(path, *, archive=False):
-    """Read only the expected regular member under explicit byte limits."""
+    """Read feed-data.json only, under explicit byte limits."""
     if path.stat().st_size > MAX_ARTIFACT_BYTES:
-        raise ArtifactInputError("Artifact exceeds 128 MiB input limit")
+        raise ArtifactInputError("Artifact exceeds 256 MiB input limit")
     if not archive:
         return path.read_bytes()
     with zipfile.ZipFile(path) as zipped:
-        members = zipped.infolist()
-        if len(members) != 1 or members[0].filename != "feed-data.json":
+        members = sorted(zipped.infolist(), key=lambda member: member.filename)
+        if [member.filename for member in members] not in ARCHIVE_MEMBERS:
             raise ArtifactInputError("Unexpected archive members")
-        member = members[0]
-        if not stat.S_ISREG(member.external_attr >> 16):
+        if not all(stat.S_ISREG(member.external_attr >> 16) for member in members):
             raise ArtifactInputError("Archive member is not a regular file")
+        member = members[0]
         if member.file_size > MAX_ARTIFACT_BYTES:
-            raise ArtifactInputError("Uncompressed artifact exceeds 128 MiB limit")
+            raise ArtifactInputError("Uncompressed artifact exceeds 256 MiB limit")
         with zipped.open(member) as stream:
             raw = stream.read(MAX_ARTIFACT_BYTES + 1)
         if len(raw) > MAX_ARTIFACT_BYTES or len(raw) != member.file_size:
@@ -314,23 +336,27 @@ def main():
     parser.add_argument("--report-end", required=True)
     args = parser.parse_args()
     try:
-        raw_payload = read_payload(
-            args.archive or args.payload, archive=bool(args.archive)
-        )
-        inputs = [json.loads(raw_payload)] + [
+        run, artifact, jobs = [
             json.loads(getattr(args, name).read_text())
             for name in ("run", "artifact", "jobs")
         ]
+        if args.archive:
+            check_archive(args.archive, artifact)
+        raw_payload = read_payload(
+            args.archive or args.payload, archive=bool(args.archive)
+        )
         result = consume(
-            *inputs, report_end=stamp(args.report_end), expected_sha=args.expected_sha
+            json.loads(raw_payload), run, artifact, jobs, report_end=stamp(args.report_end), expected_sha=args.expected_sha
         )
         result["source_payload_sha256"] = hashlib.sha256(raw_payload).hexdigest()
-    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as exc:
+        # Only this script's own fixed words say what was wrong with the input.
+        cause = str(exc) if isinstance(exc, ArtifactInputError) else "Input unreadable"
         result = {
             "source": "ThreatFox",
             "status": "unverified",
             "iocs": [],
-            "reason": "Input unreadable; continue report with other verified sources.",
+            "reason": f"{cause}; continue report with other verified sources.",
         }
     print(encode_compact(result), end="")
 

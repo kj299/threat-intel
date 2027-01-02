@@ -9,7 +9,7 @@ retrieve live indicators/vulnerabilities and incorporate them into threat intell
 reports using the threat-intel skill (kj299/threat-intel).
 
 Transport: stdio (for use with Claude Code / Claude Desktop).
-Run: threat-intel-mcp   (after `pip install -e .`)
+Run: threat-intel-mcp   (after `pip install -e . -c constraints-dev.txt`, in mcp/)
 Credentials: set VAULT_ADDR + VAULT_ROLE_ID + VAULT_SECRET_ID for HashiCorp Vault,
 or QFEEDS_API_KEY / ABUSEIPDB_API_KEY / VIRUSTOTAL_API_KEY / OTX_API_KEY / SHODAN_API_KEY /
 GREYNOISE_API_KEY / ANYRUN_API_KEY / INTEL471_EMAIL + INTEL471_API_KEY /
@@ -61,7 +61,7 @@ from .adapters.vulncheck import (
     VulnCheckAdapter,
     FEED_TYPES as VULNCHECK_FEED_TYPES,
 )
-from .audit import log_tool_call, redact_url
+from .audit import log_tool_call, redact_url, safe_reason
 from .custom import load_custom_feeds
 from .custom.adapter import DEFAULT_MAX_LOOKUPS, CustomFeedError
 from .fanout import FeedSource, fan_out
@@ -113,8 +113,9 @@ mcp = MCPServer(
         "The fetch_all tools include their feeds, custom_fetch_feed calls one of "
         "them, and custom_enrich_indicators looks up indicators you already hold. "
         "After calling a feed tool, pass the returned iocs array as context and set "
-        "skill_input.feed_integrations in the threat-intel skill output so the "
-        "Coverage Ledger (Appendix A) correctly marks the source as consulted."
+        "skill_input.feed_integrations in the threat-intel skill output. Give the "
+        "source, in the Coverage Ledger (Appendix A), the status the tool returned "
+        "in coverage_ledger_entry: consulted, partial or unverified."
     ),
 )
 
@@ -133,8 +134,8 @@ _openphish = OpenPhishAdapter()  # public feed, no credential
 # Feodo Tracker supports keyless downloads and sends the key when configured.
 _urlhaus = URLhausAdapter(_credentials)
 _feodo = FeodoTrackerAdapter(_credentials)
-# 50 requests/day on the free tier -- the tightest budget here, which is why
-# the adapter makes exactly one request per fetch.
+# 50 requests/day on the free tier, for everything the key is used for, which is
+# why the adapter makes exactly one request per fetch.
 _pulsedive = PulsediveAdapter(_credentials)
 _epss = EPSSAdapter()  # public API, no credential (enrichment, not a feed)
 _osv = OSVAdapter()  # public API, no credential (enrichment, not a feed)
@@ -323,7 +324,8 @@ async def qfeeds_fetch_iocs(
         1. Call this tool; receive iocs.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations = [{"name": "Q-Feeds", "tier": 2,
-           "access_level": "premium"}] so the Coverage Ledger marks it consulted.
+           "access_level": "premium"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_qfeeds.fetch(time_range=time_range, feed_types=feed_types))
@@ -343,7 +345,7 @@ async def qfeeds_fetch_iocs(
             "Q-Feeds",
             _qfeeds.tier,
             feed_types or list(QFEEDS_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -395,7 +397,8 @@ async def abuseipdb_fetch_blocklist(
         1. Call this tool; receive iocs.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations = [{"name": "AbuseIPDB", "tier": 3,
-           "access_level": "free"}] so the Coverage Ledger marks it consulted.
+           "access_level": "free"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_abuseipdb.fetch(time_range=time_range, feed_types=feed_types))
@@ -412,11 +415,14 @@ async def abuseipdb_fetch_blocklist(
     except Exception as exc:
         logger.warning("AbuseIPDB upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
-            "AbuseIPDB", _abuseipdb.tier, ["blacklist"], f"upstream fetch failed: {type(exc).__name__}"
+            "AbuseIPDB", _abuseipdb.tier, ["blacklist"], f"upstream fetch failed: {safe_reason(exc)}"
         )
 
     deduped = finalize_iocs(result.iocs)
 
+    status = "consulted"
+    if result.partial_failure:
+        status = "partial" if deduped else "unverified"
     return {
         "iocs": deduped,
         "source": result.source,
@@ -429,7 +435,7 @@ async def abuseipdb_fetch_blocklist(
         "coverage_ledger_entry": {
             "tier": _abuseipdb.tier,
             "source": "AbuseIPDB",
-            "status": "consulted",
+            "status": status,
         },
     }
 
@@ -510,7 +516,7 @@ async def virustotal_enrich_iocs(
             "latency_ms": 0.0,
             "looked_up": [],
             "failed": list(indicators),
-            "error": f"upstream lookup failed: {type(exc).__name__}",
+            "error": f"upstream lookup failed: {safe_reason(exc)}",
         }
 
 
@@ -557,7 +563,7 @@ async def epss_enrich_cves(
             "latency_ms": 0.0,
             "scored": [],
             "not_scored": [],
-            "error": f"upstream lookup failed: {type(exc).__name__}",
+            "error": f"upstream lookup failed: {safe_reason(exc)}",
         }
     return result
 
@@ -603,7 +609,7 @@ async def osv_enrich_cves(cves: list[str]) -> dict[str, Any]:
             "found": [],
             "not_found": [],
             "failed": list(cves),
-            "error": f"upstream lookup failed: {type(exc).__name__}",
+            "error": f"upstream lookup failed: {safe_reason(exc)}",
         }
     return result
 
@@ -634,7 +640,8 @@ async def otx_fetch_iocs(
         1. Call this tool; receive iocs.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations = [{"name": "AlienVault OTX", "tier": 3,
-           "access_level": "free"}] so the Coverage Ledger marks it consulted.
+           "access_level": "free"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_otx.fetch(time_range=time_range, feed_types=feed_types))
@@ -654,7 +661,7 @@ async def otx_fetch_iocs(
             "AlienVault OTX",
             _otx.tier,
             ["subscribed"],
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -711,7 +718,8 @@ async def shodan_fetch_iocs(
         1. Call this tool; receive iocs.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations = [{"name": "Shodan", "tier": 3,
-           "access_level": "premium"}] so the Coverage Ledger marks it consulted.
+           "access_level": "premium"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_shodan.fetch(time_range=time_range, feed_types=feed_types))
@@ -731,7 +739,7 @@ async def shodan_fetch_iocs(
             "Shodan",
             _shodan.tier,
             feed_types or list(SHODAN_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -789,7 +797,8 @@ async def greynoise_fetch_iocs(
         1. Call this tool; receive iocs.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations = [{"name": "GreyNoise", "tier": 3,
-           "access_level": "enterprise"}] so the Coverage Ledger marks it consulted.
+           "access_level": "enterprise"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_greynoise.fetch(time_range=time_range, feed_types=feed_types))
@@ -809,7 +818,7 @@ async def greynoise_fetch_iocs(
             "GreyNoise",
             _greynoise.tier,
             feed_types or list(GREYNOISE_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -865,7 +874,7 @@ async def anyrun_fetch_iocs(
         logger.warning("ANY.RUN upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
             "ANY.RUN", _anyrun.tier, feed_types or list(ANYRUN_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -922,7 +931,7 @@ async def intel471_fetch_iocs(
         logger.warning("Intel 471 upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
             "Intel 471", _intel471.tier, feed_types or list(INTEL471_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -972,7 +981,7 @@ async def censys_fetch_iocs(
         logger.warning("Censys upstream fetch failed: %s", type(exc).__name__)
         return _degraded_tool_result(
             "Censys", _censys.tier, feed_types or list(CENSYS_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -1035,7 +1044,7 @@ async def threatfox_fetch_iocs(
             "ThreatFox",
             _threatfox.tier,
             feed_types or list(THREATFOX_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -1088,7 +1097,8 @@ async def openphish_fetch_iocs(
         1. Call this tool; receive iocs.
         2. Pass iocs as context to the skill invocation.
         3. Set skill_input.feed_integrations = [{"name": "OpenPhish", "tier": 6,
-           "access_level": "free"}] so the Coverage Ledger marks it consulted.
+           "access_level": "free"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_openphish.fetch(time_range=time_range, feed_types=feed_types))
@@ -1100,7 +1110,7 @@ async def openphish_fetch_iocs(
             "OpenPhish",
             _openphish.tier,
             feed_types or list(OPENPHISH_FEED_TYPES),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -1148,6 +1158,14 @@ async def urlhaus_fetch_iocs(
     """
     try:
         result = await _within(_urlhaus.fetch(time_range=time_range, feed_types=feed_types))
+    except (CredentialError, KeyError) as exc:
+        logger.warning("URLhaus credential error: %s", type(exc).__name__)
+        return _degraded_tool_result(
+            "URLhaus",
+            _urlhaus.tier,
+            feed_types or list(URLHAUS_FEED_TYPES),
+            _credential_reason(exc, "URLhaus credential not configured. Set ABUSECH_AUTH_KEY."),
+        )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1156,7 +1174,7 @@ async def urlhaus_fetch_iocs(
             "URLhaus",
             _urlhaus.tier,
             feed_types or list(URLHAUS_FEED_TYPES),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -1205,6 +1223,16 @@ async def feodo_fetch_iocs(
     """
     try:
         result = await _within(_feodo.fetch(time_range=time_range, feed_types=feed_types))
+    except (CredentialError, KeyError) as exc:
+        # Only a provider *failure* or a key that cannot be sent reaches here: a
+        # missing key falls back to none inside the adapter.
+        logger.warning("Feodo Tracker credential error: %s", type(exc).__name__)
+        return _degraded_tool_result(
+            "Feodo Tracker",
+            _feodo.tier,
+            feed_types or list(FEODO_FEED_TYPES),
+            _credential_reason(exc, "Feodo Tracker credential provider unavailable"),
+        )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1213,7 +1241,7 @@ async def feodo_fetch_iocs(
             "Feodo Tracker",
             _feodo.tier,
             feed_types or list(FEODO_FEED_TYPES),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
@@ -1249,7 +1277,7 @@ async def pulsedive_fetch_iocs(
     `PULSEDIVE_API_KEY`.
 
     **One page per call, by design.** A free Pulsedive account allows 50
-    requests/day — the tightest budget of any source here — so this makes
+    requests/day, one of the smallest budgets here, so this makes
     exactly one request and says so in `partial_failure`. Never read the result
     as the whole of Pulsedive's high-risk set.
 
@@ -1268,6 +1296,14 @@ async def pulsedive_fetch_iocs(
     """
     try:
         result = await _within(_pulsedive.fetch(time_range=time_range, feed_types=feed_types))
+    except (CredentialError, KeyError) as exc:
+        logger.warning("Pulsedive credential error: %s", type(exc).__name__)
+        return _degraded_tool_result(
+            "Pulsedive",
+            _pulsedive.tier,
+            feed_types or list(PULSEDIVE_FEED_TYPES),
+            _credential_reason(exc, "Pulsedive credential not configured. Set PULSEDIVE_API_KEY."),
+        )
     except ValueError as exc:
         raise CallerError(str(exc)) from exc
     except Exception as exc:
@@ -1276,14 +1312,16 @@ async def pulsedive_fetch_iocs(
             "Pulsedive",
             _pulsedive.tier,
             feed_types or list(PULSEDIVE_FEED_TYPES),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     deduped = finalize_iocs(result.iocs)
-    # This feed ALWAYS reports a partial_failure (the one-page cap), so the
-    # usual "partial_failure means degraded" rule would mark a healthy fetch
-    # `partial` forever. Records returned is the real signal here.
-    status = "consulted" if deduped else "partial"
+    # Always `partial` at best, because the one-page cap is always reported:
+    # a page of 100 is a sample, and fetch_all_iocs calls it one. Until
+    # 2027-01-02 this tool said `consulted` of the same fetch.
+    status = "consulted"
+    if result.partial_failure:
+        status = "partial" if deduped else "unverified"
     return {
         "iocs": deduped,
         "source": result.source,
@@ -1379,7 +1417,8 @@ async def cisa_kev_fetch_cves(
         1. Call this tool; receive vulns.
         2. Pass vulns as context to the skill invocation (vulnerability section).
         3. Set skill_input.feed_integrations = [{"name": "CISA KEV", "tier": 1,
-           "access_level": "free"}] so the Coverage Ledger marks it consulted.
+           "access_level": "free"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_cisa_kev.fetch(time_range=time_range, feed_types=feed_types))
@@ -1391,7 +1430,7 @@ async def cisa_kev_fetch_cves(
             "CISA KEV",
             1,
             feed_types or list(CISA_KEV_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     finalized = finalize_vulns(result.vulns)
@@ -1447,8 +1486,8 @@ async def vulncheck_fetch_cves(
         1. Call this tool; receive vulns.
         2. Pass vulns as context to the skill invocation (vulnerability section).
         3. Set skill_input.feed_integrations = [{"name": "VulnCheck KEV",
-           "tier": 1, "access_level": "free"}] so the Coverage Ledger marks
-           it consulted.
+           "tier": 1, "access_level": "free"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_vulncheck.fetch(time_range=time_range, feed_types=feed_types))
@@ -1468,7 +1507,7 @@ async def vulncheck_fetch_cves(
             "VulnCheck KEV",
             1,
             feed_types or list(VULNCHECK_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     finalized = finalize_vulns(result.vulns)
@@ -1521,7 +1560,8 @@ async def nvd_fetch_cves(
         1. Call this tool; receive vulns.
         2. Pass vulns as context to the skill invocation (vulnerability section).
         3. Set skill_input.feed_integrations = [{"name": "NVD", "tier": 1,
-           "access_level": "free"}] so the Coverage Ledger marks it consulted.
+           "access_level": "free"}], with the status this tool gives
+           in coverage_ledger_entry: consulted, partial or unverified.
     """
     try:
         result = await _within(_nvd.fetch(time_range=time_range, feed_types=feed_types))
@@ -1543,7 +1583,7 @@ async def nvd_fetch_cves(
             "NVD",
             1,
             feed_types or list(NVD_FEED_TYPES.keys()),
-            f"upstream fetch failed: {type(exc).__name__}",
+            f"upstream fetch failed: {safe_reason(exc)}",
         )
 
     finalized = finalize_vulns(result.vulns)
@@ -1687,7 +1727,7 @@ async def custom_enrich_indicators(feed: str, indicators: list[str]) -> dict[str
             "results": [], "source": lookup.name, "tier": lookup.tier, "retrieved_at": "",
             "record_count": 0, "latency_ms": 0.0, "selected_from": len(indicators),
             "not_looked_up": list(indicators), "unsupported": [], "partial_failure": ["*"],
-            "error": redact_url(str(exc)) if known else f"lookup failed: {type(exc).__name__}",
+            "error": redact_url(str(exc)) if known else f"lookup failed: {safe_reason(exc)}",
         }
     status = "unverified" if not result["results"] else "partial" if result["partial_failure"] else "consulted"
     result["coverage_ledger_entry"] = {"tier": lookup.tier, "source": lookup.name, "status": status}

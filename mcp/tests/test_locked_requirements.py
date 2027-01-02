@@ -1,7 +1,8 @@
 """``requirements-locked.txt`` is what CI installs, by digest, and nothing else is.
 
-Five jobs here hold every feed credential while they install packages: the weekly and the
-two daily prefetches, the live feed check and the recorder. Until 2027-01-01 they installed
+Five jobs here go on to run what they installed in a step that holds feed credentials: the
+weekly prefetch, the daily one, the live feed check and the recorder hold every one, and the
+ThreatFox prefetch holds the abuse.ch key. Until 2027-01-01 they installed
 by version (``-c constraints-dev.txt``), and a
 version is a name: the bytes behind it are whatever the index serves that day. The build tool
 was not pinned at all: ``pip install -e`` fetched the newest hatchling into a build
@@ -10,7 +11,10 @@ environment that ``-c`` does not reach. A review found both. These tests hold th
 * the locked file pins exactly what ``constraints-dev.txt`` pins, plus the two packages that
   file leaves to their parents, and every pin carries at least one SHA-256;
 * it holds no option that would point pip somewhere else;
-* every install a workflow runs is one of the two commands that use it.
+* every install a workflow runs is one of the two commands that use it, and takes built files
+  only: the file lists the digest of each source archive too, and installing from one runs that
+  package's build script, digest or no digest;
+* no step that installs holds a secret.
 
 Nothing here reaches the network. ``lock_requirements.py`` is tested against a stand-in for
 the package index. Standard library only: no pytest import, no YAML parser.
@@ -35,7 +39,8 @@ _CONSTRAINTS = (_MCP / "constraints-dev.txt").read_text(encoding="utf-8")
 # The two commands, in the order a job runs them. A job that works inside mcp/ names the same
 # files from there.
 _HASHED = re.compile(
-    r"python -m pip install --require-hashes --no-deps -r (?:mcp/)?requirements-locked\.txt"
+    r"python -m pip install --require-hashes --no-deps --only-binary :all: "
+    r"-r (?:mcp/)?requirements-locked\.txt"
 )
 _PROJECT = re.compile(r"python -m pip install --no-deps --no-build-isolation -e (?:\./mcp|\.)")
 _INSTALLS = re.compile(
@@ -53,6 +58,14 @@ def _raises(call, *args) -> str:
     raise AssertionError("no ValueError")
 
 
+def _workflows() -> list[pathlib.Path]:
+    """The workflows here, and the template a private companion copies as its own."""
+    return sorted([
+        *(_ROOT / ".github" / "workflows").glob("*.yml"),
+        *(_ROOT / "docs" / "examples").glob("*.yml"),
+    ])
+
+
 def _workflow_commands() -> list[tuple[str, str]]:
     """(file, command) for each shell line of a workflow that installs something.
 
@@ -61,7 +74,7 @@ def _workflow_commands() -> list[tuple[str, str]]:
     """
     found = []
 
-    for path in sorted((_ROOT / ".github" / "workflows").glob("*.yml")):
+    for path in _workflows():
         for raw in path.read_text(encoding="utf-8").splitlines():
             line = re.sub(r"^(?:-\s*)?run:\s*[|>]?[+-]?\s*", "", raw.strip())
 
@@ -137,6 +150,7 @@ def test_every_install_in_a_workflow_is_one_of_the_two_commands():
         "live-feed-check.yml",
         "record-cassettes.yml",
         "validate.yml",
+        "private-daily-feeds-prefetch.yml",
     } <= set(by_file), sorted(by_file)
 
     for name, lines in by_file.items():
@@ -144,10 +158,51 @@ def test_every_install_in_a_workflow_is_one_of_the_two_commands():
         assert all(_HASHED.fullmatch(line) or _PROJECT.fullmatch(line) for line in lines)
 
 
+def test_the_documents_give_the_command_the_workflows_run():
+    """The pages a person copies the command from. Each had it without `--only-binary`."""
+    for name in (
+        "mcp/README.md",
+        "mcp/requirements-locked.txt",
+        "CLAUDE.md",
+        "docs/architecture.md",
+    ):
+        text = (_ROOT / name).read_text(encoding="utf-8")
+        written = re.findall(r"python -m pip install --require-hashes[^`\n]*", text)
+
+        assert written, f"{name} no longer gives the install by digest"
+        assert all(_HASHED.fullmatch(line) for line in written), (name, written)
+
+
+def test_no_step_that_installs_holds_a_secret():
+    """What an install runs, it runs without a key: each secret is in the `env:` or `with:` of
+    one step, and that step installs nothing. Three files said the jobs hold the keys "while
+    they install", which is what this refuses."""
+    seen = 0
+
+    for path in _workflows():
+        lines = [
+            line
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        held = [line for line in lines if re.search(r"\$\{\{[^}]*\bsecrets\b", line)]
+        seen += len(held)
+        # A step's own keys start at the eighth column and what they hold at the tenth. An
+        # `env:` of a job or of the whole workflow, which every step would get, stands before.
+        assert [line for line in held if not line.startswith(" " * 10)] == [], path.name
+
+        for step in re.split(r"\n {6}- ", "\n".join(lines))[1:]:
+            if _INSTALLS.search(step):
+                assert not re.search(r"\bsecrets\b", step), (path.name, step.splitlines()[0])
+
+    assert seen > 50, "found almost no secret in the workflows -- has their layout changed?"
+
+
 def test_the_reader_of_workflow_commands_sees_a_plain_install():
     # The check above proves nothing if the pattern stops matching what it is there to refuse.
     for line in (
         'pip install -e "./mcp[dev]" -c mcp/constraints-dev.txt',
+        "python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt",
         "python -m pip install pyyaml",
         "pip3 install --upgrade pip",
         "uv pip install ruff",

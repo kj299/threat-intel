@@ -54,8 +54,8 @@ def clean_credential(value: str, where: str) -> str:
 
     Empty after stripping is *absent* (``CredentialNotFoundError``): an unset
     Actions secret reads as the empty string. Anything else refused here is a
-    plain ``CredentialError``, so a feed whose key is optional does not carry on
-    without it. ``where`` names the variable or the path and never the value.
+    ``CredentialUnusableError``, which is not that one, so a feed whose key is
+    optional does not carry on without it. ``where`` names the variable or the path and never the value.
 
     One kind of value is several lines by definition: PEM material, which is how
     ``protocols.py`` holds the certificates and the key of an mTLS connection. A

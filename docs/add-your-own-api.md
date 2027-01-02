@@ -21,7 +21,7 @@ below has to come from it. A guessed one fails at best.
 **1. Make the settings file.** Keep it outside any repository.
 
 ```bash
-python -P -m threat_intel_mcp.custom example > ~/threat-intel-feeds.json
+python -P -E -m threat_intel_mcp.custom example > ~/threat-intel-feeds.json
 ```
 
 The example holds a JSON feed, a TAXII collection, a CVE feed and a lookup. Delete the ones you do not need and edit the rest.
@@ -39,7 +39,7 @@ export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json
 an entry whose address is still the example's, so put your vendor's in first.
 
 ```bash
-python -P -m threat_intel_mcp.custom check
+python -P -E -m threat_intel_mcp.custom check
 ```
 
 ```text
@@ -57,8 +57,8 @@ export CUSTOM_VENDOR_FEED_API_KEY=...
 first records as the server would hand them on.
 
 ```bash
-python -P -m threat_intel_mcp.custom try vendor_feed --time-range 7d
-python -P -m threat_intel_mcp.custom try vendor_lookup --indicator 198.51.100.7
+python -P -E -m threat_intel_mcp.custom try vendor_feed --time-range 7d
+python -P -E -m threat_intel_mcp.custom try vendor_lookup --indicator 198.51.100.7
 ```
 
 **6. Restart the server.** It reads the file when it starts. If Claude Code starts it for

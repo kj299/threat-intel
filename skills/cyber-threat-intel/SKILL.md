@@ -100,7 +100,7 @@ Full input options, persona profiles, scoring weights, and compliance mappings a
    CWE IDs and chain links obey R2/R3 — cite a source, never invent a link, and never invent the *reachability* between two weaknesses.
 6. **Compose output.** Follow the persona-appropriate template in [references/output-templates.md](references/output-templates.md). Stamp the coverage badge. Build Appendix A (Source Coverage Ledger).
 7. **Validate.** Output JSON sections must conform to [schemas/output.schema.json](schemas/output.schema.json). See [examples/outputs.json](examples/outputs.json) for one validated example per persona.
-8. **Executive overview** — skip entirely when `executive_overview: off` (the default). Otherwise derive it from the object validated in step 7, **never by writing a second document**: it is a projection, so it can contain no finding the report does not. Under `attached`, place it at the head of the technical report; under `separate`, render the companion (`python -P -m threat_intel_mcp.render`) to `report-output/<date>-threat-intel-executive.html`, next to the technical report at `report-output/<date>-threat-intel.md`. Both artifacts carry the same `generated_at` and coverage badge, and each names the other — an overview found alone months later must not read as the whole analysis. Risk figures come from the [scoring.md](references/scoring.md) formula already applied, never recomputed for the overview. On a `MINIMAL` week the overview must *look* thinner, not merely say so.
+8. **Executive overview** — skip entirely when `executive_overview: off` (the default). Otherwise derive it from the object validated in step 7, **never by writing a second document**: it is a projection, so it can contain no finding the report does not. Under `attached`, place it at the head of the technical report; under `separate`, render the companion (`python -P -E -m threat_intel_mcp.render`) to `report-output/<date>-threat-intel-executive.html`, next to the technical report at `report-output/<date>-threat-intel.md`. Both artifacts carry the same `generated_at` and coverage badge, and each names the other — an overview found alone months later must not read as the whole analysis. Risk figures come from the [scoring.md](references/scoring.md) formula already applied, never recomputed for the overview. On a `MINIMAL` week the overview must *look* thinner, not merely say so.
 
 ## Output Header (mandatory)
 
@@ -145,7 +145,7 @@ Under `attached`, the executive overview opens the technical report — dashboar
 
 ```bash
 mkdir -p report-output
-python -P -m threat_intel_mcp.render report.json -o report-output/<date>-threat-intel-executive.html
+python -P -E -m threat_intel_mcp.render report.json -o report-output/<date>-threat-intel-executive.html
 ```
 
 **Never write the overview separately from the report.** It is computed from the same output object, so the two cannot disagree — that is the entire safety property. Both artifacts carry the same `generated_at` and coverage badge, and each names the other.

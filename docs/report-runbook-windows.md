@@ -140,7 +140,6 @@ python -c "import sys; print(sys.prefix)"     # must end in \threat-intel\.venv
 ## Step 3 — Install
 
 ```powershell
-python -m pip install --upgrade pip
 python -m pip install -e ".\mcp[dev]" -c mcp\constraints-dev.txt
 ```
 
@@ -188,7 +187,7 @@ asyncio.run(main())
 '@
 
 $probe = Join-Path $env:TEMP 'feedcheck.py'
-Set-Content -Path $probe -Value $py -Encoding ASCII   # ASCII avoids the PS 5.1 UTF-8 BOM
+Set-Content -Path $probe -Value $py -Encoding ASCII   # ASCII: the same bytes in every code page
 python $probe
 ```
 
@@ -196,8 +195,10 @@ Two PowerShell 5.1 details in that block, both load-bearing:
 
 - **The closing `'@` must be at column 0** with nothing before it on the line.
   Indent it and the here-string never terminates.
-- **`-Encoding ASCII`.** `Set-Content`'s default in 5.1 writes a UTF-8 BOM,
-  which Python reports as `SyntaxError: invalid non-printable character U+FEFF`.
+- **`-Encoding ASCII`.** `Set-Content` in 5.1 writes in the system's ANSI code
+  page by default. Python reads a source file as UTF-8 and refuses one with a
+  character outside ASCII written that way. The block above is ASCII only, so
+  naming the encoding keeps the file the same on every host.
 
 **Expect non-zero counts from CISA KEV and NVD, and from ThreatFox when
 `$env:ABUSECH_AUTH_KEY` is set.** Without that key ThreatFox prints `FAIL
@@ -221,7 +222,7 @@ claude --plugin-dir .        # run from the repository root
 
 That single flag loads both halves: the `cyber-threat-intel` skill *and* the
 `threat-intel` MCP server, which the plugin manifest launches as
-`python -P -m threat_intel_mcp`. Approve the server when prompted.
+`python -P -E -m threat_intel_mcp`. Approve the server when prompted.
 
 > **`/cyber-threat-intel` does not exist in a plain clone.** Claude Code
 > discovers skills from `~/.claude/skills/`, `.claude/skills/`, and installed
@@ -241,23 +242,24 @@ Inside the session, confirm the server connected:
 ### If you would rather register the server persistently
 
 ```powershell
-claude mcp add threat-intel -- python -P -m threat_intel_mcp
+claude mcp add threat-intel -- python -P -E -m threat_intel_mcp
 claude mcp list      # expect the `threat-intel` entry to show Connected
 ```
 
-Use `python -P -m threat_intel_mcp`, **not** the bare `threat-intel-mcp` command.
+Use `python -P -E -m threat_intel_mcp`, **not** the bare `threat-intel-mcp` command.
 The console script only resolves when the interpreter's scripts directory is on
 `PATH`; the module form resolves through the interpreter and works wherever the
-package is installed. Keep the `-P`: without it Python puts the folder the
-session was opened in first on its import path, so a `threat_intel_mcp.py` or a
-look-alike package folder in a cloned repository would run in place of the
-installed server, with your feed keys. If you registered it outside the activated venv, point at
+package is installed. Keep the `-P` and the `-E`: without `-P` Python puts the
+folder the session was opened in first on its import path, so a
+`threat_intel_mcp.py` or a look-alike package folder in a cloned repository would
+run in place of the installed server, with your feed keys. `-E` makes Python
+ignore `PYTHONPATH`, which can put that folder back. If you registered it outside the activated venv, point at
 that interpreter explicitly so the server starts in the environment the package
 is installed in:
 
 ```powershell
 $venvPython = (Resolve-Path .\.venv\Scripts\python.exe).Path
-claude mcp add threat-intel -- $venvPython -P -m threat_intel_mcp
+claude mcp add threat-intel -- $venvPython -P -E -m threat_intel_mcp
 ```
 
 Registering persistently means the server launches on every future session in
@@ -340,11 +342,11 @@ Every row here was observed on a real Windows 11 host during #76.
 | `py : The term 'py' is not recognized` | No Python launcher; Store Python does not install it | Use `python -m venv .venv` |
 | `Activate.ps1 ... is not recognized` | The venv was never created, because the previous command failed | Re-run Step 2 and check for `(.venv)` in the prompt |
 | `Defaulting to user installation because normal site-packages is not writeable` | Installing outside a venv | Activate the venv first (Step 2) |
-| `WARNING: The script threat-intel-mcp.exe is installed in '...' which is not on PATH` | Store Python's user scripts directory is not on `PATH` | Harmless inside a venv. Otherwise register with `python -P -m threat_intel_mcp` |
-| `threat-intel: × Failed to connect` | Registered the bare command name, which the host cannot resolve | `claude mcp remove threat-intel`, then re-add with `-- python -P -m threat_intel_mcp` |
+| `WARNING: The script threat-intel-mcp.exe is installed in '...' which is not on PATH` | Store Python's user scripts directory is not on `PATH` | Harmless inside a venv. Otherwise register with `python -P -E -m threat_intel_mcp` |
+| `threat-intel: × Failed to connect` | Registered the bare command name, which the host cannot resolve | `claude mcp remove threat-intel`, then re-add with `-- python -P -E -m threat_intel_mcp` |
 | `The term '/cyber-threat-intel' is not recognized` | Typed at the PowerShell prompt | It is a slash command *inside* an interactive `claude` session |
 | `Unknown command: /cyber-threat-intel` | Repo not loaded as a plugin | Start with `claude --plugin-dir .` from the repository root |
-| `SyntaxError: invalid non-printable character U+FEFF` | `Set-Content` wrote a UTF-8 BOM | Add `-Encoding ASCII` |
+| `SyntaxError: invalid non-printable character U+FEFF` | The character stands in the code itself, for example copied with it. One UTF-8 mark at the start of a file is not the cause: Python skips it | Copy the block again without the character, or type its first line |
 | Here-string never closes | Closing `'@` is indented | It must sit at column 0 |
 | `Invoke-WebRequest`: "underlying connection was closed" | TLS 1.0 default | Set `SecurityProtocol` to `Tls12` (Step 0) |
 | Red `NativeCommandError` around ordinary output | PS 5.1 renders native stderr as an error | Check `$LASTEXITCODE`; `0` is success |

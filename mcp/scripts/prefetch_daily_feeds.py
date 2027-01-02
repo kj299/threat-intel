@@ -11,7 +11,9 @@ from pathlib import Path
 
 import prefetch_feeds
 
-MAX_BYTES = 128 * 1024 * 1024
+# What the readers under scripts/ accept (MAX_ARTIFACT_BYTES in
+# consume_threatfox.py, which says where the figure comes from).
+MAX_BYTES = 256 * 1024 * 1024
 TIMEOUT_SECONDS = 1200
 VT_LIMIT = 8
 
@@ -27,7 +29,7 @@ def encode(payload):
             if form in raw or json.dumps(form, ensure_ascii=False)[1:-1] in raw:
                 raise ValueError("Credential detected; artifact withheld")
     if len(raw.encode("utf-8")) > MAX_BYTES:
-        raise ValueError("Artifact exceeds 128 MiB; no truncated success exported")
+        raise ValueError("Artifact exceeds 256 MiB; no truncated success exported")
     return raw
 
 

@@ -84,12 +84,14 @@ def assert_no_credentials(payload: str) -> None:
     """
     # Each value is looked for as it stands and without the white space around
     # it. A key saved with a line break after it is used without the line break,
-    # and that is the spelling an error message or a response would carry.
-    leaked = sorted(
+    # and that is the spelling an error message or a response would carry. The
+    # payload is JSON, so each is looked for as JSON writes it too.
+    leaked = sorted({
         name
         for name, value in _credential_values().items()
-        if any(len(form) >= 8 and form in payload for form in {value, value.strip()})
-    )
+        for form in {value, value.strip()}
+        if len(form) >= 8 and (form in payload or json.dumps(form)[1:-1] in payload)
+    })
     if leaked:
         raise SystemExit(
             "REFUSING TO WRITE: the fetched payload contains the value of "

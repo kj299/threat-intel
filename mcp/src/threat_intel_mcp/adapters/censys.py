@@ -9,6 +9,14 @@ documented scheme). Sourced from the injected CredentialProvider as
 ``credentials.get("censys", "api_id")`` and ``("censys", "api_secret")`` → env
 vars ``CENSYS_API_ID`` / ``CENSYS_API_SECRET``.
 
+Censys is replacing this API. Its Python SDK's page says Search v1 and v2 "will
+be deprecated soon", and its transition guide names the successor: the Platform
+API at ``https://api.platform.censys.io/v3/``, with an access token in place of
+the ID and secret, another query language, and the C2 data in a paid module.
+Neither gives an end date (pypi.org/project/censys 2.3.0 and docs.censys.com,
+read 2027-01-02). Read that guide before buying access for this adapter; moving
+it needs a credential to test with, and there is none here.
+
 API characteristics (verified against the official censys-python SDK, 2026):
   - Endpoint: ``GET /api/v2/hosts/search?q=<query>&per_page=100&cursor=<c>``
   - Response: ``{"result": {"hits": [ {"ip": ..., "labels": [...],

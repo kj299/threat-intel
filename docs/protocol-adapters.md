@@ -38,10 +38,11 @@ shipped REST feeds work.
   and parses the single-frame `topic<space>json` framing, verified against MISP's
   own `tools/misp-zmq/sub.py` rather than assumed. The endpoint is
   operator-supplied; MISP's default is localhost-only and is deliberately not
-  committed. Because the channel has no authentication, what one window may take in is bounded (a frame, the frames queued for the reader, the records and the bytes kept: the `MAX_*` constants in `misp_zmq.py`), and a window cut short by a limit says so in `partial_failure`.
-- **It proves the transport abstraction, not the credential path.** MISP ZMQ has
-  no authentication — it relies on network isolation — so the adapter loads no
-  bundle from `vault/protocols.py`. The gRPC / MQTT / WebSocket / GraphQL
+  committed. Because nothing proves who is at the other end, what one window may take in is bounded (a frame, the frames queued for the reader, the records and the bytes kept: the `MAX_*` constants in `misp_zmq.py`), and a window cut short by a limit says so in `partial_failure`.
+- **It proves the transport abstraction, not the credential path.** The adapter
+  sends no credentials, so it loads no bundle from `vault/protocols.py`. MISP asks
+  for a user name and password only when they are set (ZeroMQ PLAIN, which does not
+  encrypt); it then refuses this adapter, which says so in `partial_failure`. The gRPC / MQTT / WebSocket / GraphQL
   credential bundles remain tested in isolation and **unexercised by any live
   feed**. A merged ZeroMQ adapter is not evidence that the credential path works.
 - Whether a bounded window is the right collection model for a bursty publisher

@@ -3,9 +3,11 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import sys
+import zipfile
 
 import pytest
 import yaml
@@ -70,7 +72,7 @@ def test_empty_failed_partial_are_not_silence(inputs):
     (1, "event", "schedule"), (1, "conclusion", "failure"),
     (1, "path", ".github/workflows/scheduled-report.yml"),
     (2, "expired", True), (2, "workflow_run", {"id": 43}),
-    (2, "size_in_bytes", 129 * 1024 * 1024), (2, "name", "feed-data"),
+    (2, "size_in_bytes", consumer.MAX_ARTIFACT_BYTES + 1), (2, "name", "feed-data"),
     (0, "generated_at", "2026-11-19T12:01:00Z"),
     (0, "generated_at", "bad timestamp"), (0, "time_range", "7d"),
 ])
@@ -137,9 +139,25 @@ def test_scanner_rejects_literal_and_escaped(monkeypatch, secret):
         producer.encode({"response": secret})
 
 
+@pytest.mark.parametrize("secret", ["synthetic-secret-012345", 'secret-with-"quotes\\end'])
+def test_weekly_scanner_rejects_literal_and_escaped(monkeypatch, secret):
+    """The weekly file is JSON too, and its scan looked only for the plain spelling."""
+    monkeypatch.setenv("TEST_API_KEY", secret)
+    with pytest.raises(SystemExit, match="TEST_API_KEY"):
+        producer.prefetch_feeds.assert_no_credentials(json.dumps({"response": secret}, indent=2))
+
+
+def test_producer_writes_no_more_than_the_reader_accepts():
+    """Two files hold the limit. A producer with the higher one would publish an
+    artifact that its own reader refuses."""
+    assert producer.MAX_BYTES == consumer.MAX_ARTIFACT_BYTES
+    # The largest feed file seen so far (weekly run of 2026-12-28), with room.
+    assert producer.MAX_BYTES > 1.5 * 128_220_188
+
+
 def test_oversize_not_silently_sampled(monkeypatch):
     monkeypatch.setattr(producer, "MAX_BYTES", 10)
-    with pytest.raises(ValueError, match="128 MiB"):
+    with pytest.raises(ValueError, match="256 MiB"):
         producer.encode({"response": "long content"})
 
 
@@ -213,6 +231,29 @@ def test_cli_writes_provenance_and_preserves_enrichment_sample(inputs, tmp_path,
     (tmp_path / "payload.json").unlink()
     consumer.main()
     assert json.loads(out.read_text())["status"] == "unverified"
+
+
+def test_cli_refuses_an_archive_github_did_not_store(inputs, tmp_path, monkeypatch):
+    """REGRESSION: the archive's SHA-256 is in the metadata given here, and it was not read."""
+    packed = tmp_path / "daily-feed-data.zip"
+    member = zipfile.ZipInfo("feed-data.json")
+    member.external_attr = 0o100644 << 16
+    with zipfile.ZipFile(packed, "w") as zipped:
+        zipped.writestr(member, json.dumps(inputs[0]))
+    argv = ["consumer", "--archive", str(packed), "--expected-sha", "abc", "--report-end", "2026-11-19T12:00:00Z"]
+    for name, value in zip(("run", "artifact", "jobs"), inputs[1:], strict=True):
+        (tmp_path / (name + ".json")).write_text(json.dumps(value))
+        argv += ["--" + name, str(tmp_path / (name + ".json"))]
+    out = tmp_path / "result.json"
+    monkeypatch.setattr(sys, "argv", argv + ["--out", str(out)])
+
+    stored = "sha256:" + hashlib.sha256(packed.read_bytes()).hexdigest()
+    for digest, status in ((stored, "collected"), ("sha256:" + "0" * 64, "unverified"), (None, "unverified")):
+        (tmp_path / "artifact.json").write_text(json.dumps({**inputs[2], "digest": digest}))
+        consumer.main()
+        result = json.loads(out.read_text())
+        assert (result["status"] == "unverified") == (status == "unverified"), (digest, result["status"])
+        assert (result["candidate_data"] is None) == (status == "unverified")
 
 
 @pytest.mark.parametrize("first,others", [

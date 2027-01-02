@@ -7,7 +7,7 @@ is assembled from Pulsedive's published documentation and community clients
 rather than from a response anyone has seen. That is the #203 setup, so the
 tests carrying the most weight are the ones that hold whatever the field names
 turn out to be — plus the ones guarding the thing that makes this adapter
-unusual: **a 50 requests/day budget**, the tightest in this server.
+unusual: **a 50 requests/day budget**, one of the smallest in this server.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def adapter() -> PulsediveAdapter:
 
 @pytest.mark.asyncio
 async def test_a_fetch_costs_exactly_one_request(adapter, httpx_mock: HTTPXMock):
-    """50 requests/day is the tightest budget in this server.
+    """50 requests/day is one of the smallest budgets in this server.
 
     The response carries `page_next`, so a pagination loop is the obvious
     "improvement" — and it would spend a day's quota in one fetch. There is no

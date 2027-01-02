@@ -339,6 +339,30 @@ async def test_the_page_walk_stops_at_the_ceiling(httpx_mock: HTTPXMock) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("truncated", [True, False])
+async def test_a_page_vulncheck_shortened_is_reported(httpx_mock: HTTPXMock, truncated) -> None:
+    """A page "can hold fewer records than `limit` even when more follow", and
+    `_meta.truncated` is the only sign of it. Unread, the source was consulted."""
+    for n in (1, 2):
+        httpx_mock.add_response(
+            url=f"{_INDEX_URL}?limit=1000&page={n}",
+            json={
+                "_meta": {"page": n, "total_pages": 2, "limit": 1000, "truncated": truncated and n == 1},
+                "data": [{"cve": [f"CVE-2024-000{n}"], "product": "Thing"}],
+            },
+        )
+
+    result = await VulnCheckAdapter(_Creds()).fetch()
+
+    assert len(result.vulns) == 2
+    if truncated:
+        [note] = result.partial_failure
+        assert "1 of its pages as shortened" in note and "may be missing" in note
+    else:
+        assert result.partial_failure == []
+
+
+@pytest.mark.asyncio
 async def test_the_fields_the_first_draft_dropped_are_read(
     httpx_mock: HTTPXMock,
 ) -> None:

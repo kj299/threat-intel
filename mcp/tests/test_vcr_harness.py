@@ -483,6 +483,18 @@ class TestSecretScan:
         problems = rec.verify_scrubbed(["nvd"])
         assert problems and "SHODAN_API_KEY" in problems[0]
 
+    @pytest.mark.parametrize("before, after", [("", "\n"), ("", "\r\n"), ("\t", "")])
+    def test_a_credential_stored_with_white_space_is_a_leak(
+        self, tmp_path, monkeypatch, before, after
+    ):
+        """An adapter sends the key without the white space around it, so the
+        recording holds that spelling; only the stored one was looked for."""
+        key = "sk-live-abcdef123456"
+        monkeypatch.setenv("SHODAN_API_KEY", before + key + after)
+        rec = self._cassette(tmp_path, monkeypatch, f"no such key: {key}")
+        problems = rec.verify_scrubbed(["nvd"])
+        assert problems == ["nvd.yaml: contains the literal value of $SHODAN_API_KEY"]
+
     def test_unset_credential_env_var_is_not_checked(self, tmp_path, monkeypatch):
         """An empty env var must not make the empty string match everything."""
         monkeypatch.setenv("SHODAN_API_KEY", "")

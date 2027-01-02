@@ -17,6 +17,7 @@ import json
 import pytest
 
 from threat_intel_mcp.adapters.base import UpstreamFormatError
+from threat_intel_mcp.normalize import finalize_iocs
 from threat_intel_mcp.transports.misp_zmq import (
     KEEPALIVE_TOPIC,
     MISPZMQAdapter,
@@ -96,6 +97,26 @@ def test_event_frame_yields_every_attribute():
     }
     iocs = parse_frames([frame("misp_json", event)])
     assert {i["type"] for i in iocs} == {"Domain", "IPv4"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "kept"),
+    [
+        ("ip-dst", "198.51.100.7", ("IPv4", "198.51.100.7")),
+        ("ip-dst", "2001:db8::7", ("IPv6", "2001:db8::7")),
+        ("ip-src|port", "2001:db8::7|443", ("IPv6", "2001:db8::7")),
+        ("ip-src", "198.51.100.0/24", ("CIDR_Range", "198.51.100.0/24")),
+        ("ip-src", "2001:db8::/32", ("CIDR_Range", "2001:db8::/32")),
+        ("ip-src", "not-an-address", None),
+    ],
+)
+def test_an_address_attribute_is_labelled_by_its_value(kind, value, kept):
+    """REGRESSION: MISP accepts IPv4, IPv6 and CIDR form in `ip-src` and `ip-dst`
+    (its AttributeValidationTool.php). All were labelled IPv4, and finalize_iocs,
+    which `fetch` ends with, drops a value that does not match its label."""
+    attr = attribute(type=kind, value=value, value1=value.split("|")[0])
+    iocs = finalize_iocs(parse_frames([frame("misp_json_attribute", {"Attribute": attr})]))
+    assert [(i["type"], i["value"]) for i in iocs] == ([kept] if kept else [])
 
 
 @pytest.mark.parametrize(
@@ -198,7 +219,8 @@ def test_no_default_endpoint_is_committed():
 def test_adapter_declares_no_credential_protocol():
     """This adapter proves the transport, not the credential path.
 
-    MISP ZMQ has no authentication, so `protocol` deliberately does not name a
+    The adapter sends no user name or password, which MISP can be set to ask
+    for, so `protocol` deliberately does not name a
     bundle in `vault/protocols.py`. If that ever changes, this test should fail
     and make someone think about it.
     """
@@ -252,7 +274,7 @@ async def test_quiet_window_returns_zero_without_raising():
     """Nothing published: a valid empty result, not a failure.
 
     The keep-alive escalation only applies to windows long enough to have seen
-    one (>=61s), so a short quiet window stays a plain zero.
+    one (`SILENCE_IS_BROKEN_SECONDS`), so a short quiet window stays a plain zero.
     """
     context = zmq.asyncio.Context.instance()
     publisher = context.socket(zmq.PUB)
@@ -268,8 +290,8 @@ async def test_quiet_window_returns_zero_without_raising():
 
 # ─── Bounds on what one publisher can make this process hold (2027-01-01) ────
 #
-# MISP's ZeroMQ channel has no authentication: whoever can reach the endpoint's
-# other side is the feed. A frame of deeply nested JSON raised RecursionError,
+# Nothing proves to the adapter who is at the other end: whoever can reach the
+# endpoint's other side is the feed. A frame of deeply nested JSON raised RecursionError,
 # which is not the error the parser caught, so one frame ended the window; the
 # socket took a frame of any size; and a window kept every record it was sent.
 
@@ -402,6 +424,48 @@ async def test_a_peer_that_is_not_zeromq_is_not_called_a_refused_frame_either():
         await server.wait_closed()
 
     assert result.record_count == 0 and result.partial_failure == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window", [5.0, 60.0])
+async def test_a_publisher_that_asks_for_a_password_is_named_as_that(window):
+    """REGRESSION: with `ZeroMQ_username` set, MISP's publisher runs ZeroMQ's
+    PLAIN check and refuses this adapter, which sends none. That was reported as
+    a frame over the size limit. At 60 seconds, a window in which silence counts
+    as a broken subscription, the reason must not be lost to that message."""
+    context = zmq.asyncio.Context.instance()
+    publisher = context.socket(zmq.PUB)
+    publisher.plain_server = True
+    port = publisher.bind_to_random_port("tcp://127.0.0.1")
+    adapter = MISPZMQAdapter(endpoint=f"tcp://127.0.0.1:{port}", window_seconds=window)
+    try:
+        result = await asyncio.wait_for(adapter.fetch(time_range="7d"), timeout=4.0)
+    finally:
+        publisher.close(linger=0)
+
+    assert result.record_count == 0
+    [note] = result.partial_failure
+    assert "refused the connection" in note and "user name and password" in note
+    assert "limit" not in note
+
+
+@pytest.mark.asyncio
+async def test_a_window_long_enough_for_a_keep_alive_that_hears_nothing_fails(monkeypatch):
+    """MISP publishes a keep-alive after ten idle seconds, so a longer silence is
+    a subscription that is not receiving. The wait was 61 seconds, from a
+    keep-alive believed to come once a minute: a 30-second window said zero."""
+    from threat_intel_mcp.transports import misp_zmq
+
+    assert 10 < misp_zmq.SILENCE_IS_BROKEN_SECONDS <= 30
+    monkeypatch.setattr(misp_zmq, "SILENCE_IS_BROKEN_SECONDS", 0.5)
+    context = zmq.asyncio.Context.instance()
+    publisher = context.socket(zmq.PUB)
+    port = publisher.bind_to_random_port("tcp://127.0.0.1")
+    try:
+        with pytest.raises(UpstreamFormatError, match="not receiving"):
+            await MISPZMQAdapter(endpoint=f"tcp://127.0.0.1:{port}", window_seconds=0.5).fetch()
+    finally:
+        publisher.close(linger=0)
 
 
 @pytest.mark.asyncio

@@ -185,6 +185,13 @@ jobs:
   # and uploads data. The report job downloads that data and never sees a key.
   prefetch:
     name: Fetch feeds (holds credentials; no agent)
+    # On main only. A dispatch names any branch, and the run then takes the
+    # workflow and the scripts of that branch. This line is the first layer: a
+    # branch can carry a workflow without it. The environment is the second,
+    # once its owner has limited it to main and moved the keys into it
+    # (SECURITY.md, "Keys that only main can use"); until then it changes nothing.
+    if: github.ref == 'refs/heads/main'
+    environment: feeds
     runs-on: ubuntu-latest
     # A job with no limit runs for six hours, and this one holds every feed key
     # while it runs. The forty VirusTotal lookups are ten minutes by themselves
@@ -208,15 +215,17 @@ jobs:
       # held equal to the daily prefetch's (mcp/tests/test_daily_feed_handoff.py).
       TIME_RANGE: ${{ inputs.time_range || '7d' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install threat-intel-mcp (pinned)
         run: |
-          python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r mcp/requirements-locked.txt
           python -m pip install --no-deps --no-build-isolation -e ./mcp
 
       - name: Fetch every configured feed
@@ -286,7 +295,7 @@ jobs:
         run: python scripts/digest_feeds.py "$RUNNER_TEMP/feed-data.json" --out "$RUNNER_TEMP/feed-digest.json"
 
       - name: Upload the feed data for the report job
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: feed-data
           path: |
@@ -298,6 +307,8 @@ jobs:
 
   generate:
     name: Generate threat-intel report
+    if: success() && github.ref == 'refs/heads/main'
+    environment: model
     runs-on: ubuntu-latest
     # The agent runs here, and this job has NO feed credentials. It receives
     # feed data as a downloaded file instead. validate.yml enforces that by
@@ -377,7 +388,7 @@ jobs:
             (see docs/report-runbook.md)."
           fi
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.guard.outputs.configured == 'true'
         with:
           persist-credentials: false # nothing in this job pushes; keep the token off disk
@@ -396,7 +407,7 @@ jobs:
 
       - name: Download the prefetched feed data
         if: steps.guard.outputs.configured == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: feed-data
           path: ${{ runner.temp }}/feeds
@@ -593,7 +604,7 @@ jobs:
         # on a later check passing -- the same ordering rule evals/run.py
         # follows when it writes a run artifact before evaluating invariants.
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: threat-intel-report
           path: report-output/*.md
@@ -642,11 +653,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -654,14 +665,14 @@ jobs:
         # evals/invariants.py imports yaml to read spec.yaml's badge thresholds;
         # it comes from the same locked set every other job installs.
         run: |
-          python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r mcp/requirements-locked.txt
           python -m pip install --no-deps --no-build-isolation -e ./mcp
 
       - name: Download the report
         # No artifact is an answer, not an error: an unconfigured repository
         # produces none, and the last step decides what that means.
         continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: threat-intel-report
           path: ${{ runner.temp }}/report

@@ -456,8 +456,9 @@ def verify_scrubbed(names: list[str]) -> list[str]:
        are deliberately not scanned: they are public threat data, and scanning
        them for words like "password" fails on every NVD recording.
     2. **Literal** -- for each credential that is actually configured in the
-       environment, assert its value does not appear anywhere in the file. This
-       has no false positives and catches a leak wherever it landed.
+       environment, assert its value does not appear anywhere in the file, as
+       stored or as the adapters send it. This has no false positives and
+       catches a leak wherever it landed.
     """
     import urllib.parse
 
@@ -479,8 +480,12 @@ def verify_scrubbed(names: list[str]) -> list[str]:
         raw = path.read_text(encoding="utf-8", errors="replace")
 
         # 2. Literal check first -- the one that matters most.
+        # A key saved with a line break after it is sent, and so echoed, without
+        # it; and a body that is JSON holds the key as JSON writes it.
         for var, value in live_secrets.items():
-            if value in raw:
+            forms = {value, value.strip()}
+            forms |= {json.dumps(form, ensure_ascii=False)[1:-1] for form in forms}
+            if any(form in raw for form in forms):
                 problems.append(
                     f"{path.name}: contains the literal value of ${var}"
                 )

@@ -1,5 +1,140 @@
 {
   "files": {},
+  "folders": {
+    "": [
+      ".claude-plugin/",
+      ".gitattributes",
+      ".github/",
+      ".gitignore",
+      ".gitleaks.toml",
+      "CLAUDE.md",
+      "LICENSE",
+      "README.md",
+      "SECURITY.md",
+      "changelog.md",
+      "contributing.md",
+      "docs/",
+      "evals/",
+      "mcp/",
+      "reports/",
+      "scripts/",
+      "skills/",
+      "standalone/",
+      "tests/"
+    ],
+    ".claude-plugin": [
+      "plugin.json"
+    ],
+    ".github": [
+      "CODEOWNERS",
+      "dependabot.yml",
+      "workflows/daily-feeds-prefetch.yml",
+      "workflows/live-feed-check.yml",
+      "workflows/record-cassettes.yml",
+      "workflows/report-delivery.yml",
+      "workflows/report-staleness.yml",
+      "workflows/scheduled-report.yml",
+      "workflows/secret-scan.yml",
+      "workflows/threatfox-prefetch.yml",
+      "workflows/validate.yml"
+    ],
+    "docs": [
+      "*.md",
+      "examples/private-daily-feeds-prefetch.yml",
+      "releases/*.md"
+    ],
+    "evals": [
+      "README.md",
+      "evidence.py",
+      "invariants.py",
+      "planted_list.py",
+      "run.py",
+      "scenarios.py",
+      "test_*.py"
+    ],
+    "mcp": [
+      ".env.example",
+      ".gitignore",
+      "README.md",
+      "constraints-dev.txt",
+      "pyproject.toml",
+      "requirements-locked.txt",
+      "scripts/",
+      "src/",
+      "tests/"
+    ],
+    "mcp/scripts": [
+      "digest_feeds.py",
+      "lock_requirements.py",
+      "prefetch_daily_feeds.py",
+      "prefetch_feeds.py",
+      "prefetch_threatfox.py",
+      "record_cassettes.py"
+    ],
+    "mcp/src": [
+      "threat_intel_mcp/*.py",
+      "threat_intel_mcp/adapters/*.py",
+      "threat_intel_mcp/custom/*.py",
+      "threat_intel_mcp/custom/custom_feeds.example.json",
+      "threat_intel_mcp/custom/custom_feeds.schema.json",
+      "threat_intel_mcp/feed_status.json",
+      "threat_intel_mcp/ioc_network.schema.json",
+      "threat_intel_mcp/render/*.py",
+      "threat_intel_mcp/transports/*.py",
+      "threat_intel_mcp/vault/*.py"
+    ],
+    "mcp/tests": [
+      "__init__.py",
+      "cassettes/*.yaml",
+      "cassettes/README.md",
+      "test_*.py",
+      "vcr_config.py"
+    ],
+    "reports": [
+      "*.md"
+    ],
+    "scripts": [
+      "agent-startup-allow.json",
+      "agent-tools.json",
+      "agent_tools.py",
+      "check_agent_isolation.py",
+      "check_agent_startup.py",
+      "check_delivery.py",
+      "consume_daily_feeds.py",
+      "consume_private_daily_feeds.py",
+      "consume_threatfox.py",
+      "daily_source_roster.py",
+      "government_coverage.py",
+      "refresh_threatfox.py",
+      "tests/",
+      "validate.py"
+    ],
+    "scripts/tests": [
+      "test_check_agent_startup.py",
+      "test_imports.py"
+    ],
+    "skills": [
+      "cyber-threat-intel/"
+    ],
+    "skills/cyber-threat-intel": [
+      "SKILL.md",
+      "examples/outputs.json",
+      "references/*.md",
+      "schemas/output.schema.json",
+      "spec.yaml"
+    ],
+    "standalone": [
+      "README.md",
+      "cyber-threat-intel-prompt.md",
+      "cyber-threat-intel-skill.md"
+    ],
+    "tests": [
+      "invalid/ioc_host/*.json",
+      "invalid/ioc_network/*.json",
+      "invalid/skill_output_metadata/*.json",
+      "invalid/time_range/*.json"
+    ]
+  },
   "mcp_servers": [
     {
       "file": ".claude-plugin/plugin.json",
@@ -8,6 +143,7 @@
         "command": "python",
         "args": [
           "-P",
+          "-E",
           "-m",
           "threat_intel_mcp"
         ]

@@ -9,10 +9,14 @@ Authentication: HTTP header ``key: <api_key>`` (GreyNoise's documented scheme).
 Credential sourced from the injected CredentialProvider as
 ``credentials.get("greynoise", "api_key")`` → env var ``GREYNOISE_API_KEY``.
 
-API characteristics (verified against the official pygreynoise SDK, 2026):
+API characteristics (the response is the one recorded in
+tests/cassettes/greynoise.yaml; docs.greynoise.io reads the same fields):
   - Endpoint: ``GET /v3/gnql?query=<GNQL>&quick=false&size=<n>&scroll=<token>``
-  - Response: ``{"data": [ {record}, ... ], "count": N, "scroll": "...",
-    "complete": bool}``
+  - Response: ``{"data": [ {record}, ... ], "request_metadata": {"count": N,
+    "scroll": "...", "complete": bool, ...}}``. The paging fields stand inside
+    ``request_metadata`` and not beside ``data``. They were read beside it until
+    2027-01-02, where they never are: every fetch ended after one page of 100
+    and was reported as complete.
   - A record carries ``ip`` (top level) and a ``classification`` — the current
     schema nests it under ``internet_scanner_intelligence.classification`` while
     older records expose it at the top level; both forms are read.
@@ -37,12 +41,13 @@ from typing import Any
 
 import httpx
 
-from ..audit import log_tool_call
+from ..audit import log_tool_call, safe_reason
 from ..netpolicy import egress_event_hooks
 from ..vault.base import CredentialProvider, header_credential
 from .base import (
     CappedAsyncClient,
     FetchResult,
+    broken_off_note,
     capped_note,
     guard_parsed,
     parse_time_range,
@@ -66,6 +71,8 @@ DEFAULT_FEED_TYPES = list(FEED_TYPES.keys())
 CACHE_TTL_SECONDS = 3600
 
 # GreyNoise returns up to `size` results per page; each page costs API credits.
+# The recorded query matched 212,702 hosts, so three pages are a sample of 300,
+# and ``partial_failure`` says so.
 PAGE_SIZE = 100
 MAX_PAGES = 3
 
@@ -109,6 +116,12 @@ def _actor(record: dict[str, Any]) -> str | None:
     if isinstance(isi, dict) and isi.get("actor"):
         return isi["actor"]
     return record.get("actor")
+
+
+def _paging(body: dict[str, Any]) -> dict[str, Any]:
+    """The part of an answer that says how many hosts match and where to go on."""
+    meta = body.get("request_metadata")
+    return meta if isinstance(meta, dict) else {}
 
 
 def _to_rfc3339(raw: str | None) -> str | None:
@@ -274,7 +287,13 @@ class GreyNoiseAdapter:
         query: str,
         feed_type: str,
     ) -> tuple[list[dict[str, Any]], list[str]]:
-        """Fetch up to MAX_PAGES of one GNQL feed, using the in-process cache."""
+        """Fetch up to MAX_PAGES of one GNQL feed, using the in-process cache.
+
+        A page after the first that fails ends the walk instead of raising: the
+        hosts already read were really read, and the note says what is missing.
+        Such a walk is not cached, so the next call tries again. The first page
+        still raises, because nothing was read.
+        """
         # Keyed by the whole query, which carries the window: one window's hosts do
         # not answer for another's.
         now = time.monotonic()
@@ -296,7 +315,8 @@ class GreyNoiseAdapter:
         understood = 0
 
         notes: list[str] = []
-        for _page in range(MAX_PAGES):
+        whole_walk = True
+        for page in range(1, MAX_PAGES + 1):
             params: dict[str, Any] = {
                 "query": query,
                 "quick": "false",
@@ -309,9 +329,17 @@ class GreyNoiseAdapter:
                 query,
                 PAGE_SIZE,
             )
-            resp = await client.get(_GNQL_URL, params=params)
-            resp.raise_for_status()
-            body = read_json(resp, "GreyNoise")
+            try:
+                resp = await client.get(_GNQL_URL, params=params)
+                resp.raise_for_status()
+                body = read_json(resp, "GreyNoise")
+            except Exception as exc:
+                if page == 1:
+                    raise
+                notes.append(broken_off_note("GreyNoise", page, safe_reason(exc), seen))
+                logger.warning("GreyNoise cut short: %s", notes[-1])
+                whole_walk = False
+                break
 
             envelope_found = envelope_found or "data" in body
             data = body.get("data") or []
@@ -327,11 +355,13 @@ class GreyNoiseAdapter:
                 if (normalized := _normalize_record(record, feed_type)) is not None
             )
 
-            scroll = body.get("scroll")
-            if not scroll or body.get("complete") is True or len(data) < PAGE_SIZE:
+            paging = _paging(body)
+            scroll = paging.get("scroll")
+            # A short page is the last one only when GreyNoise says so.
+            if not scroll or paging.get("complete") is True:
                 break
         else:
-            notes.append(capped_note("GreyNoise", seen, MAX_PAGES, body.get("count")))
+            notes.append(capped_note("GreyNoise", seen, MAX_PAGES, paging.get("count")))
 
         guard_parsed(
             "GreyNoise",
@@ -341,6 +371,7 @@ class GreyNoiseAdapter:
             items_understood=understood,
         )
 
-        remember(self._cache, query, (iocs, notes, now + CACHE_TTL_SECONDS))
-        logger.info("GreyNoise cached: feed_type=%s records=%d", feed_type, len(iocs))
+        if whole_walk:
+            remember(self._cache, query, (iocs, notes, now + CACHE_TTL_SECONDS))
+            logger.info("GreyNoise cached: feed_type=%s records=%d", feed_type, len(iocs))
         return iocs, notes
