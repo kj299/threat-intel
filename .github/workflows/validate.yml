@@ -935,13 +935,15 @@ jobs:
         # satisfied by passing no credential at all.
         run: python scripts/check_agent_isolation.py coverage
 
-      - name: The credential checks' own tests
-        # One file, a few seconds, and it imports nothing from the package.
-        # It runs here as well as in the mcp-tests job because this job is the
-        # only check the branch rule on main requires: a test that ran only
-        # there could fail and the pull request still merge. The file holds
-        # this step, the two above and this job's own keys to what they are.
-        run: python -m pytest -q -p no:cacheprovider mcp/tests/test_agent_isolation.py
+      - name: Tests of what the report agent can reach and runs on
+        # The credential checks above, the limits of the agent's step, and the
+        # digests of the two programs it runs on. Three files, a few seconds,
+        # and they import nothing from the package. They run here as well as in
+        # the mcp-tests job because this job is the only check the branch rule
+        # on main requires: a test that ran only there could fail and the pull
+        # request still merge. The first file holds this step, the two above
+        # and this job's own keys to what they are.
+        run: python -m pytest -q -p no:cacheprovider mcp/tests/test_agent_isolation.py mcp/tests/test_report_workflow.py mcp/tests/test_agent_tools.py
 
       - name: "No file makes an agent or editor run something unasked (the AI Hulud and skills.sh paths)"
         run: |

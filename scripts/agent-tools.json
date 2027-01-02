@@ -1,0 +1,16 @@
+{
+  "action": "anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23",
+  "tools": {
+    "bun": {
+      "version": "1.4.4",
+      "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip",
+      "sha256": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
+      "member": "bun-linux-x64/bun"
+    },
+    "claude": {
+      "version": "2.1.345",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.345/linux-x64/claude",
+      "sha256": "ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6"
+    }
+  }
+}

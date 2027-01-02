@@ -531,9 +531,11 @@ STEPS = {
 }
 
 
-# The step of the `validate` job that runs this file.
-TESTS_STEP = "The credential checks' own tests"
-TESTS_LINE = "python -m pytest -q -p no:cacheprovider mcp/tests/test_agent_isolation.py"
+# The step of the `validate` job that runs this file, and with it the tests of the agent's own limits and of
+# the programs it runs on.
+TESTS_STEP = "Tests of what the report agent can reach and runs on"
+TESTS_FILES = ["test_agent_isolation.py", "test_report_workflow.py", "test_agent_tools.py"]
+TESTS_LINE = "python -m pytest -q -p no:cacheprovider " + " ".join(f"mcp/tests/{name}" for name in TESTS_FILES)
 
 # The one status check the rule on `main` requires, as GitHub names it: the
 # `name:` of the `validate` job. Read on 2027-01-01 with
@@ -573,7 +575,8 @@ def test_the_required_job_runs_this_file():
     steps = [step for step in _validate_steps() if step.get("name") == TESTS_STEP]
     assert len(steps) == 1, f"the validate job must have exactly one step named {TESTS_STEP!r}"
     assert steps[0] == {"name": TESTS_STEP, "run": TESTS_LINE}
-    assert pathlib.Path(__file__).resolve() == (ROOT / TESTS_LINE.split()[-1]).resolve()
+    assert pathlib.Path(__file__).resolve() == (ROOT / "mcp" / "tests" / TESTS_FILES[0]).resolve()
+    assert all((ROOT / "mcp" / "tests" / name).is_file() for name in TESTS_FILES)
 
 
 def test_nothing_above_the_steps_switches_the_checks_off():

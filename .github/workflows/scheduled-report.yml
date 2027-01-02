@@ -7,14 +7,18 @@ name: scheduled-report
 # (report-staleness.yml, written for it, is a manual-only legacy alarm); this
 # workflow is the mechanism itself, committed so it is reproducible and reviewable.
 #
-# ─── STATUS: CHANGED 2027-01-01, AND NOT YET RUN IN THIS SHAPE ───────────────
-# Current shape -- three jobs (prefetch, generate, verify), an agent with no
-# shell that may write under report-output/ only, and every install by digest
-# from mcp/requirements-locked.txt. It was written after a security review and
-# has NOT run on GitHub: the install was run on Python 3.11 to 3.13 and the
-# shell-less agent was rehearsed against 8 MB of recorded feed data, both on
-# another machine. Dispatch it once by hand and read the run before relying on
-# the Monday schedule, and put the run's number here.
+# ─── STATUS: CHANGED 2027-01-02, AND NOT YET RUN IN THIS SHAPE ───────────────
+# Current shape -- three jobs (prefetch, generate, verify); an agent that has
+# five file tools, no others, and may write under report-output/ only; every
+# package installed by digest from mcp/requirements-locked.txt, and the agent's
+# own two programs by digest from scripts/agent-tools.json. It was written after
+# a security review and has NOT run on GitHub. Away from GitHub the install was
+# run on Python 3.11 to 3.13, and the agent's step was run with exactly the
+# command line below, through the action's own code for the checks of its limits
+# and against 8 MB of recorded feed data for a whole report. Dispatch it once by
+# hand and read the run before relying on the Monday schedule, and put the run's
+# number here. (The version of 2027-01-01 would most likely not have started on
+# GitHub; the agent's step says why.)
 #
 # The shape before it -- two jobs, no MCP server in the agent's job,
 # publish-only, the agent holding a shell -- was verified end to end by
@@ -376,9 +380,17 @@ jobs:
         with:
           persist-credentials: false # nothing in this job pushes; keep the token off disk
 
-      # No Python is set up and nothing is installed in this job. The agent has
-      # no shell to run anything with (see claude_args below), and its report is
-      # published and checked in the verify job, on a machine it never touched.
+      # No Python is set up in this job and no package is installed. The agent
+      # has no shell to run anything with (see claude_args below), and its report
+      # is published and checked in the verify job, on a machine it never touched.
+
+      - name: Fetch Bun and Claude Code, held to their digests
+        # What the action would otherwise download and run unchecked. The
+        # script says which files, from where, and how to move them when the
+        # action below moves to another commit. It is run by the runner's own
+        # Python and imports nothing but the standard library.
+        if: steps.guard.outputs.configured == 'true'
+        run: python3 -I scripts/agent_tools.py fetch "$RUNNER_TEMP/agent-tools"
 
       - name: Download the prefetched feed data
         if: steps.guard.outputs.configured == 'true'
@@ -404,14 +416,20 @@ jobs:
 
       - name: Generate the report
         if: steps.guard.outputs.configured == 'true'
-        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
-        env:
-          # Claude Code strips credentials from the environment of anything it
-          # starts when this is set. The agent below is given no shell and no
-          # MCP server, so it should start nothing; this is the second lock, for
-          # the day a change hands it one.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+        # Do not set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB on this step. Claude Code
+        # then refuses to start unless bubblewrap is installed; GitHub's image
+        # does not list it, and the action installs it only for runs that take
+        # text from people without write access. The step carried the variable
+        # from 2027-01-01 to 2027-01-02, and no run took place in between. The
+        # agent below has no tool that starts anything.
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
+          # Bun and Claude Code as the step above fetched them, each held to its
+          # digest. Left to itself the action takes Bun from a release page and
+          # runs `curl https://claude.ai/install.sh | bash`, both unchecked, on
+          # the machine that is about to hold the model credential.
+          path_to_bun_executable: ${{ runner.temp }}/agent-tools/bun
+          path_to_claude_code_executable: ${{ runner.temp }}/agent-tools/claude
           # Pass ONLY the credential the guard selected — never both. The action
           # forwards each to Claude Code, whose own precedence ranks
           # ANTHROPIC_API_KEY above the OAuth token, so passing both would let a
@@ -438,8 +456,9 @@ jobs:
           # breakage. It was 80 while the agent had a shell. Without one it pages
           # and searches where it used to pipe: the rehearsal of 2027-01-01 made
           # 130 tool calls, most of them counting that feed-digest.json now does
-          # for it; a second rehearsal, with that file, made 43. 200 is the
-          # first figure with room, not a budget.
+          # for it; a second rehearsal, with that file, made 43 and a third,
+          # with the limits below, 35. 200 is the first figure with room, not a
+          # budget.
           # The MCP server is deliberately NOT connected here any more. Feed
           # data arrives as a file from the prefetch job, and re-fetching from
           # this job would produce a strictly worse second picture: this runner
@@ -458,19 +477,38 @@ jobs:
           # afterwards. So:
           #   - Bash is removed, not merely left off the allowed list: a bare
           #     name in --disallowedTools takes the tool out of the model's
-          #     context. With a `prompt`, the action denies whatever no rule
-          #     covers, so the network tools are denied twice.
+          #     context.
           #   - Writing is allowed under report-output/ and nowhere else. An
           #     Edit rule covers the Write tool; a Write(path) rule matches
           #     nothing.
           #   - Reading /proc and /dev is denied, since both lead to the
           #     process's own environment. Deny rules are applied to Grep and
           #     Glob too.
+          #
+          # AND THE LIST IS CLOSED (2027-01-02). Those two lists were all there
+          # was, on the strength of a sentence here that the action denies what
+          # no rule covers. It does not: a session started with a prompt is put
+          # in auto mode, where a file edit anywhere in the checkout runs without
+          # asking and a review decides every other call. Run away from GitHub
+          # with those lists, the agent wrote outside report-output/, and it had
+          # about thirty tools beside the five named here. So:
+          #   - --permission-mode default: what no rule covers is denied. The
+          #     action puts its own mode in front of these words, and the last
+          #     mode given is the one that holds.
+          #   - --tools: the five tools there are, whatever the next release adds.
+          #   - --restricted: no tool that runs commands or code; the file tools
+          #     reach the checkout and the --add-dir folder and nothing else on
+          #     the machine; no settings file is read.
+          #   - --strict-mcp-config: no MCP server, whatever file names one.
           # The feed file is indented JSON, one value to a line, so it is read
-          # in pages and searched with Grep. A rehearsal on 2027-01-01 wrote a
-          # report that way from 8 MB of recorded feed data; see changelog.md.
-          # mcp/tests/test_report_workflow.py holds these three lines.
+          # in pages and searched with Grep.
+          # mcp/tests/test_report_workflow.py holds these lines.
           claude_args: >-
+            --restricted
+            --strict-mcp-config
+            --permission-mode default
+            --tools "Read,Grep,Glob,Write,Edit"
+            --add-dir "${{ runner.temp }}/feeds"
             --allowedTools "Read,Grep,Glob,Edit(report-output/**)"
             --disallowedTools "Bash,WebFetch,WebSearch,Read(//proc/**),Read(//dev/**)"
             --max-turns 200
@@ -485,18 +523,21 @@ jobs:
             You have no shell in this job, by design. Your tools are Read, Grep
             and Glob, and Write and Edit under report-output/ only.
 
-            Live feed data for this run has already been fetched and is at
-            ${{ runner.temp }}/feeds/feed-data.json. It is several megabytes of
-            indented JSON with sorted keys, one value to a line: read it in
-            pages with Read's offset and limit, and find and count things in it
-            with Grep. Read it first; it is the
-            authoritative record of what the feeds returned. Beside it,
-            ${{ runner.temp }}/feeds/feed-digest.json holds counts over that
-            file made by a fixed script: records per source and type, the oldest
-            and newest date each source carries, how often each tag and threat
-            name occurs, and how many records more than one feed reported. Take
-            counts from it and do not re-count by search; where the two files
-            differ, feed-data.json is right. The feed file carries, for
+            Live feed data for this run has already been fetched, into two
+            files. Read ${{ runner.temp }}/feeds/feed-digest.json first. It
+            holds counts over the feed file made by a fixed script: records per
+            source and type, the oldest and newest date each source carries, how
+            often each tag and threat name occurs, and how many records more
+            than one feed reported. Take counts from it and do not re-count by
+            search.
+
+            ${{ runner.temp }}/feeds/feed-data.json is the authoritative record
+            of what the feeds returned; where the two files differ, it is right.
+            It is indented JSON with sorted keys, one value to a line, and it
+            is large: about 100 MB and several million lines in an ordinary
+            week. Do not read it from end to end. Find things in it with Grep,
+            which gives line numbers, and read around a line with Read's offset
+            and limit. It carries, for
             IOCs and CVEs separately: the merged records, `sources_consulted`,
             `sources_degraded` with a reason for each, and a `coverage_ledger`
             ready to fold into Appendix A. Where the lookups ran it also carries
