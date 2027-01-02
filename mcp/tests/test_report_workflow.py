@@ -212,9 +212,14 @@ def _agent_step(jobs: dict) -> dict:
     return next(step for step in job["steps"] if "claude-code-action" in str(step.get("uses", "")))
 
 
+def _agent_words(jobs: dict) -> list[str]:
+    """The agent's command line, in words, with the expression for the runner's folder as one of them."""
+    return shlex.split(_agent_step(jobs)["with"]["claude_args"].replace("${{ runner.temp }}", "RUNNER_TEMP"))
+
+
 def _tool_lists(jobs: dict) -> tuple[list[str], list[str]]:
     """The agent's allowed and denied tool rules, as the command line carries them."""
-    words = shlex.split(_agent_step(jobs)["with"]["claude_args"])
+    words = _agent_words(jobs)
     allowed = words[words.index("--allowedTools") + 1].split(",")
     denied = words[words.index("--disallowedTools") + 1].split(",")
     return allowed, denied
@@ -227,8 +232,7 @@ def test_the_agent_has_no_shell_and_no_network_tool(jobs):
     allowed, denied = _tool_lists(jobs)
 
     assert not [rule for rule in allowed if re.match(r"(?i)(bash|webfetch|websearch|task|agent|mcp__)", rule)]
-    # A bare name in the deny list takes the tool out of the model's context; merely leaving
-    # it off the allowed list would hold only for as long as the action denies what no rule covers.
+    # A bare name in the deny list takes the tool out of the model's context.
     assert {"Bash", "WebFetch", "WebSearch"} <= set(denied)
     # Both lead to the process's own environment, and a deny rule is applied to Grep and Glob too.
     assert {"Read(//proc/**)", "Read(//dev/**)"} <= set(denied)
@@ -245,17 +249,55 @@ def test_the_agent_may_write_under_report_output_only(jobs):
     assert set(allowed) - set(writes) == {"Read", "Grep", "Glob"}
 
 
-def test_the_agent_step_strips_credentials_from_anything_it_starts(jobs):
-    assert _agent_step(jobs).get("env") == {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}
+def test_what_no_rule_covers_is_denied_to_the_agent(jobs):
+    """REGRESSION: the two lists were all there was. The action puts a session with a prompt in
+    auto mode, where an edit anywhere in the checkout runs without asking and a review decides
+    every other call, so the agent could write outside report-output/ and had some thirty tools
+    beside the five the workflow names. Seen on 2027-01-02 by running the step's own command line.
+
+    The whole line is held, flag by flag: a mode given twice ends as the last one, and a value
+    left off ends as the next flag.
+    """
+    flags: dict[str, str | None] = {}
+    words = _agent_words(jobs)
+    for at, word in enumerate(words):
+        if word.startswith("--"):
+            assert word not in flags, f"{word} is given twice"
+            following = words[at + 1] if at + 1 < len(words) else "--"
+            flags[word] = None if following.startswith("--") else following
+
+    limits = {flag: value for flag, value in flags.items() if flag not in ("--allowedTools", "--disallowedTools")}
+    assert limits == {
+        "--restricted": None,
+        "--strict-mcp-config": None,
+        "--permission-mode": "default",
+        "--tools": "Read,Grep,Glob,Write,Edit",
+        "--add-dir": "RUNNER_TEMP/feeds",
+        "--max-turns": "200",
+    }
+    # Nothing else on the step may set a mode or hand it settings of its own.
+    assert set(_agent_step(jobs)["with"]) == {
+        "anthropic_api_key", "claude_code_oauth_token", "anthropic_workspace_id", "github_token",
+        "path_to_bun_executable", "path_to_claude_code_executable", "claude_args", "prompt",
+    }
 
 
-def test_the_agent_job_installs_and_runs_nothing_of_its_own(jobs):
+def test_the_agent_step_asks_for_nothing_the_runner_lacks(jobs):
+    """REGRESSION: the step set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB. Claude Code then stops before it starts unless
+    bubblewrap is installed, which GitHub's image does not list and nothing in the job installs."""
+    assert "env" not in _agent_step(jobs)
+    assert "env" not in _agent_job(jobs)[1]
+
+
+def test_the_agent_job_installs_no_package_and_does_not_judge_its_own_output(jobs):
     """With no shell the agent runs no Python, so the job that holds the model credential
-    installs no package at all and does not run the checks on its own output."""
+    installs no package at all and does not run the checks on its own output. What it does
+    fetch is held by test_agent_tools.py."""
     _, job = _agent_job(jobs)
     scripts = "\n".join(_runs(job))
 
     assert "pip" not in scripts and "evals/run.py" not in scripts
+    assert not re.search(r"\b(curl|wget|npm|npx|apt-get|bunx?)\b", scripts)
     assert not [step for step in job["steps"] if "setup-python" in str(step.get("uses", ""))]
 
 
@@ -338,4 +380,17 @@ def test_the_counts_the_agent_cannot_make_without_a_shell_are_made_for_it(jobs):
     ]
 
     prompt = _agent_step(jobs)["with"]["prompt"]
-    assert "feeds/feed-digest.json" in prompt and "feed-data.json is right" in prompt
+    assert "feeds/feed-digest.json" in prompt
+    assert "where the two files differ, it is right" in " ".join(prompt.split())
+
+
+def test_the_agent_is_not_told_to_read_the_whole_feed_file(jobs):
+    """REGRESSION: the prompt called the feed file "several megabytes" and said to read it
+    first, in pages. In the five scheduled runs from 2026-11-30 to 2026-12-28 it was 94 to
+    128 MB, millions of lines, and the step stops at 200 turns. The digest comes first, and
+    the feed file is searched."""
+    prompt = " ".join(_agent_step(jobs)["with"]["prompt"].split())
+
+    assert prompt.index("feeds/feed-digest.json first") < prompt.index("feeds/feed-data.json")
+    assert "Do not read it from end to end. Find things in it with Grep" in prompt
+    assert "several megabytes" not in prompt and "Read it first" not in prompt

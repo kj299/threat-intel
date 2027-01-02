@@ -122,6 +122,8 @@ threat-intel/
 |   +-- consume_private_daily_feeds.py                # validates a private companion's artifact against independent GitHub metadata
 |   +-- daily_source_roster.py                        # emits every matrix source as an unattempted receipt
 |   +-- government_coverage.py                        # government-advisory plan + receipt validator
+|   +-- agent_tools.py                                # fetches the two programs the report agent runs on, held to their digests
+|   +-- agent-tools.json                              # those programs: version, address and SHA-256
 |   +-- check_agent_isolation.py                      # the two checks that keep feed credentials out of the report agent's job
 |   +-- check_agent_startup.py                        # guard: fails on files that make an agent or editor run something unasked
 |   +-- agent-startup-allow.json                      # what that guard lets through: the listed skill and MCP server

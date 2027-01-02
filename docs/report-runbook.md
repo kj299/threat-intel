@@ -117,13 +117,17 @@ repo or fork. The `prefetch` job still runs, since it needs no model
 credential. A **scheduled** run with neither set fails instead: the weekly
 report stopping silently is a fault, and nothing else would say so.
 
-> **Changed on 2027-01-01 and not yet run in its current shape.** The workflow
-> now has three jobs (`prefetch`, `generate`, `verify`), the agent has no shell
-> and may write under `report-output/` only, and every job installs by digest
-> from `mcp/requirements-locked.txt`. The install was run on Python 3.11, 3.12
-> and 3.13, and the agent's part was rehearsed without a shell against 8 MB of
-> recorded feed data, both away from GitHub. **Dispatch the workflow once by
-> hand and read the run before relying on the Monday schedule.**
+> **Changed on 2027-01-02 and not yet run in its current shape.** The workflow
+> now has three jobs (`prefetch`, `generate`, `verify`), the agent has five file
+> tools and may write under `report-output/` only, every package is installed by
+> digest from `mcp/requirements-locked.txt`, and the two programs the agent runs
+> on are fetched by digest from `scripts/agent-tools.json`. The install was run
+> on Python 3.11, 3.12 and 3.13, and the agent's step was run with its own
+> command line on recorded feed data, as it is (8 MB) and filled up to 137 MB,
+> all of it away from GitHub. **Dispatch the workflow once by hand and read the
+> run before relying on the Monday schedule.** The version merged on 2027-01-01
+> would most likely not have started on GitHub; the section on the agent's tools
+> says why.
 >
 > The shape before it -- two jobs, no MCP server in the agent's job, published
 > rather than committed, the agent holding a shell -- was verified end to end
@@ -188,29 +192,79 @@ GitHub-hosted runners have open outbound internet, and a sentence planted in a
 feed record was all it took to ask. A review found it; no run is known to have
 been abused.
 
-The agent's tools are now `Read`, `Grep`, `Glob`, and `Edit` under
-`report-output/` only:
+The agent has five tools, `Read`, `Grep`, `Glob`, `Write` and `Edit`, and the
+last two work under `report-output/` only:
 
 ```text
+--restricted
+--strict-mcp-config
+--permission-mode default
+--tools "Read,Grep,Glob,Write,Edit"
+--add-dir "${{ runner.temp }}/feeds"
 --allowedTools "Read,Grep,Glob,Edit(report-output/**)"
 --disallowedTools "Bash,WebFetch,WebSearch,Read(//proc/**),Read(//dev/**)"
 ```
 
+- `--permission-mode default` denies what no rule covers. Without it nothing
+  does: the action puts a session that has a prompt in auto mode, where a file
+  edit anywhere in the checkout runs without asking and a review decides every
+  other call.
+- `--tools` names every tool there is, so a tool that a later release of Claude
+  Code adds is not there either.
+- `--restricted` removes the tools that run commands or code, holds the file
+  tools to the checkout and the folder `--add-dir` names, and reads no settings
+  file. `--strict-mcp-config` starts no MCP server, whatever file names one.
 - `Bash` is in the deny list by its bare name, which takes the tool out of the
-  model's context. Leaving it off the allowed list would hold only as long as
-  the action denies whatever no rule covers.
+  model's context.
 - An `Edit` rule is the one that covers the Write tool; a `Write(path)` rule
   matches nothing. So the agent can write its report and cannot touch the
   checkout.
 - `/proc` and `/dev` both lead to the process's own environment, and a `Read`
   deny rule is applied to Grep and Glob as well.
-- `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` is set on the step. With no shell and no
-  MCP server the agent starts nothing; it is the second lock.
-- The job sets up no Python and installs nothing.
+- The job sets up no Python and installs no package.
 
-The feed file is several megabytes of indented JSON with sorted keys, one value
-to a line, so the agent reads it in pages and searches it with Grep. The prompt
-says so, and hands it the date, which it used to ask the shell for.
+**The version of 2027-01-01 had the last two lists and nothing else**, and this
+page said that the action denies whatever no rule covers. It does not, and
+running the step's own command line on 2027-01-02 showed it: the agent wrote a
+file outside `report-output/`, and held about thirty tools beside the ones
+listed. That version also set `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, with which
+Claude Code refuses to start unless `bubblewrap` is installed. GitHub does not
+list it among the software of its Ubuntu images, so the step would most likely
+have failed there. It had not run on GitHub before it was corrected.
+
+<a id="the-two-programs-the-agent-runs-on"></a>
+
+**Bun and Claude Code are fetched by digest.** `claude-code-action` is pinned to
+a commit, and what it starts was not: left to itself it takes Bun from a GitHub
+release page and runs `curl https://claude.ai/install.sh | bash`, and compares
+neither with anything recorded here, on the machine that is then given the model
+credential. [`scripts/agent_tools.py`](../scripts/agent_tools.py) now fetches
+both first and holds each to the SHA-256 in
+[`scripts/agent-tools.json`](../scripts/agent-tools.json), and the action is
+handed the two files. The packages the action then installs for itself carry
+SHA-512 digests in its own lock file, at the pinned commit.
+
+Which versions those are is written in the action's source, so they change with
+its commit. **When Dependabot moves the action, `mcp/tests/test_agent_tools.py`
+fails on its pull request.** On that branch, with `gpg` installed, run
+
+```bash
+python3 -I scripts/agent_tools.py lock
+```
+
+read the diff, and commit `scripts/agent-tools.json`. The command takes the
+digests from the lists Anthropic and Bun sign, and refuses a list that is not
+signed by the key each of them publishes. A digest that changes for a version
+that did not is a replaced file.
+
+The feed file is indented JSON with sorted keys, one value to a line, and it is
+large: 94 to 128 MB in the five scheduled runs from 2026-11-30 to 2026-12-28,
+most of it Q-Feeds' addresses. That is millions of lines, more than the agent
+could page through, so the prompt tells it to read the digest (below) first, to
+find things in the feed file with Grep, and to read only around what it finds.
+Until 2027-01-02 the prompt called the file "several megabytes" and said to read
+it first, a page at a time. The prompt also hands the agent the date, which it
+used to ask the shell for.
 
 A shell was also how the agent counted. The first rehearsal without one made 85
 searches, could give the number of threat names only as "at least 32", and could
@@ -224,7 +278,9 @@ fixed script and it counts; it chooses and ranks nothing. A tally of more than
 the exact number of distinct values beside it. Where the digest and the feed
 file differ, the feed file is right, and the digest's first key says so.
 A second rehearsal, with the digest, wrote its report in 43 tool calls where
-the first took 130, and that report passed the same checks. `--max-turns` went
+the first took 130, a third, with the limits above, in 35, and a fourth, with
+those limits and a feed file of 137 MB (the recorded data and made-up rows in
+Q-Feeds' form), in 25; each report passed the same checks. `--max-turns` went
 from 80 to 200 on the first figure.
 
 **The report is published and checked in a third job.** `verify` starts from its
@@ -265,7 +321,10 @@ fails if no such job is found rather than passing while guarding nothing. The
 check is `scripts/check_agent_isolation.py`, run as
 `python scripts/check_agent_isolation.py` from any directory, and
 `mcp/tests/test_agent_isolation.py` holds one test for each way round it that
-the script names. Until 2027-01-01 it was Python written inside `validate.yml`. `mcp/src/threat_intel_mcp/vault/env.py` makes the same point about
+the script names. That file, `test_report_workflow.py` and `test_agent_tools.py`
+run in the one job the branch rule on `main` requires, so a pull request that
+loosens what the agent can reach does not merge. Until 2027-01-01 the check was
+Python written inside `validate.yml`. `mcp/src/threat_intel_mcp/vault/env.py` makes the same point about
 environment variables generally, and a scheduled Actions job is a non-local
 deployment by its own definition.
 
