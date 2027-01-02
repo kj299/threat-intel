@@ -136,7 +136,7 @@ executive overview from a single run, leave it at the technical value and set th
 `executive_overview` input: `off` (default, unchanged), `attached` (the rendered dashboard
 opens the technical report), or `separate` (a companion
 `report-output/<date>-threat-intel-executive.html`, produced by
-[`python -P -m threat_intel_mcp.render`](../mcp/README.md)).
+[`python -P -E -m threat_intel_mcp.render`](../mcp/README.md)).
 
 The overview is a *projection* of the same validated output object, not a second document —
 so it can contain no finding the report does not, both artifacts carry the same
@@ -161,7 +161,7 @@ To drive the skill programmatically (Claude Code, an OpenAI pipeline, or a tool 
 
 This skill writes detection starters for the threats one report finds. For standing coverage of AI-orchestrated intrusion and of agents that have been turned, kj299/siem_fun publishes one list of the behaviors its agentic-AI pack looks for, with kj299/Morpheus's hunts over an organization's own agents, meant to be taken to any SIEM, EDR or WAF:
 
-- **Download:** [behaviors.csv](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.csv) (one row per behavior, for a spreadsheet or a detection backlog) and [behaviors.json](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.json) (the same records with each platform's details nested, for a script or an agent). Both are public; no clone is needed.
+- **Download:** [behaviors.csv](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.csv) (one row per behavior, for a spreadsheet or a detection backlog) and [behaviors.json](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.json) (the same records with each platform's details nested, for a script or an agent). Both are public; no clone is needed. The addresses follow that repository's `main`, so a later download can hold other searches: take the files at one commit (`git ls-remote https://github.com/kj299/siem_fun.git refs/heads/main` prints it; put it in place of `main`), keep the commit beside them, and read the difference before loading a newer copy.
 - **What a record holds:** the pattern in prose, the log sources it needs, named by what the log is and not by a SIEM's table (values begin `web access logs`, `authentication logs`, `endpoint process events`, `agent tool calls`, `MCP tool listings` and the like), ATT&CK IDs where it has any, and, where they exist, the Splunk search and its time window, the Sentinel query, the placeholders to fill, and the WAF engines that carry a rule. The agent hunts, which come from kj299/Morpheus, also carry OWASP LLM mappings and triage steps, and most carry ATLAS mappings and severity grading.
 - **How to port them:** start from the log sources you collect, use the shipped query where your platform matches and rebuild from the prose where it does not, run hunts by hand on your own data before scheduling anything, and run WAF rules log-only first. The steps are in [siem_fun's README](https://github.com/kj299/siem_fun#download-the-behaviors-and-port-them-to-your-own-environment).
 - **What it is not:** the list is marked `needs_validation` as a whole, and no behavior has been run on a live tenant. The list is a catalogue of detections, not intelligence: a report from this skill must not cite it as the source of an IOC, TTP or finding (R2, R3), and its behaviors do not count toward the coverage badge.
@@ -176,11 +176,11 @@ The skill can map findings to:
 
 | Framework | Coverage Areas |
 |-----------|---------------|
-| NIST CSF 2.0 | ID.RA-1, ID.RA-2, ID.RA-3, PR.IP-12, RS.AN-1, RS.AN-2 |
+| NIST CSF 2.0 | ID.RA-01, ID.RA-02, ID.RA-03, PR.PS-02, RS.MA-02, RS.MA-03, RS.MA-04 |
 | ISO 27001:2022 | A.5.7, A.8.8, A.8.9 |
-| PCI DSS 4.0 | 5.2, 6.3, 11.3 |
+| PCI DSS 4.0.1 | 5.2, 6.3, 11.3 |
 | DORA (EU) | Article 13, 17, 19 |
-| NYDFS 23 NYCRR 500 | 500.05, 500.07, 500.09 |
+| NYDFS 23 NYCRR 500 | 500.05, 500.09 |
 | SOX | Section 404 (IT Controls) |
 | GDPR | Data breach notification |
 
@@ -212,7 +212,7 @@ The skill can map findings to:
 Use [skills/cyber-threat-intel/schemas/output.schema.json](../skills/cyber-threat-intel/schemas/output.schema.json) to validate structured output:
 
 ```bash
-pip install jsonschema rfc3339-validator
+pip install jsonschema rfc3339-validator -c mcp/constraints-dev.txt
 python - <<'PY'
 import json, jsonschema
 schema = json.load(open("skills/cyber-threat-intel/schemas/output.schema.json"))

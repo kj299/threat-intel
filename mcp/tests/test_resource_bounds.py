@@ -1120,7 +1120,7 @@ class _Window:
         if "otx.alienvault.com" in url:
             return {"results": [], "next": None}
         if "greynoise" in url:
-            return {"data": [], "complete": True, "count": 0}
+            return {"data": [], "request_metadata": {"complete": True, "count": 0}}
         if "intel471" in url:
             return {"indicators": [], "indicatorTotalCount": 0}
         if "nvd.nist.gov" in url:

@@ -53,9 +53,13 @@ New-Item -ItemType Directory -Force -Path .claude\skills | Out-Null
 Copy-Item -Recurse -Force skills\cyber-threat-intel .claude\skills\
 ```
 
+### Updating a copy you installed
+
+A plugin is updated by the plugin manager. A copied or uploaded skill stays as it was on the day you copied it, and nothing tells you when it falls behind: copy or upload it again. Its age is the `version:` line near the top of its `spec.yaml`, to compare with [the one here](skills/cyber-threat-intel/spec.yaml). If a copy starts the renderer without the flags `-P -E`, replace it: that form can run a file from the folder you are in.
+
 ### Use as-is from this repo
 
-If you've cloned this repo and want to invoke the skill in-place, the standard Claude Code discovery paths are `~/.claude/skills/` and `<workdir>/.claude/skills/`. A `<repo>/skills/` directory is not on the default search path, but the repo is a plugin: run `claude --plugin-dir .` at the root and invoke `/threat-intel:cyber-threat-intel`. This also starts the bundled MCP server, once its package is installed (`pip install -e mcp`); without it the skill still works, on training data alone. Otherwise, copy the skill into one of the standard locations as shown above.
+If you've cloned this repo and want to invoke the skill in-place, the standard Claude Code discovery paths are `~/.claude/skills/` and `<workdir>/.claude/skills/`. A `<repo>/skills/` directory is not on the default search path, but the repo is a plugin: run `claude --plugin-dir .` at the root and invoke `/threat-intel:cyber-threat-intel`. This also starts the bundled MCP server, once its package is installed (`pip install -e mcp -c mcp/constraints-dev.txt`); without it the skill still works, on training data alone. Otherwise, copy the skill into one of the standard locations as shown above.
 
 ---
 
@@ -162,7 +166,7 @@ threat-intel/
     +-- .env.example                                 # every credential env var, with placeholders only
     +-- src/threat_intel_mcp/
     |   +-- server.py                                # MCPServer entry point (24 tools)
-    |   +-- __main__.py                              # python -P -m threat_intel_mcp entry point
+    |   +-- __main__.py                              # python -P -E -m threat_intel_mcp entry point
     |   +-- audit.py                                 # structured audit logging + secret redaction
     |   +-- fanout.py                                # fetch_all_iocs: concurrent multi-source IOC merge
     |   +-- vulns.py                                 # fetch_all_cves: CVE-keyed vuln validate/dedup/fan-out
@@ -201,7 +205,7 @@ threat-intel/
     |   +-- custom/                                  # the operator's own APIs, from a settings file (docs/add-your-own-api.md)
     |   |   +-- config.py                            # reads and checks the file; what a file can and cannot do
     |   |   +-- adapter.py                           # calls the API: sign-in, paging, field mapping, lookups
-    |   |   +-- __main__.py                          # python -P -m threat_intel_mcp.custom example | check | try
+    |   |   +-- __main__.py                          # python -P -E -m threat_intel_mcp.custom example | check | try
     |   |   +-- custom_feeds.schema.json             # the settings file's schema
     |   |   +-- custom_feeds.example.json            # one feed of each kind to start from
     |   +-- transports/
@@ -210,7 +214,7 @@ threat-intel/
     |   +-- render/
     |   |   +-- executive.py                         # enterprise_executive -> self-contained HTML
     |   |   +-- report.py                            # markdown threat-intel report -> self-contained HTML (untrusted input)
-    |   |   +-- __main__.py                          # python -P -m threat_intel_mcp.render
+    |   |   +-- __main__.py                          # python -P -E -m threat_intel_mcp.render
     |   +-- vault/
     |       +-- base.py                              # CredentialProvider protocol + error types
     |       +-- env.py                               # EnvCredentialProvider (env vars)
@@ -266,11 +270,11 @@ The `mcp/` directory contains `threat-intel-mcp`, an [MCP](https://modelcontextp
 
 **Have a paid API of your own?** Connect it with a settings file and no code: see [Add your own API](docs/add-your-own-api.md).
 
-Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and `python -P -m threat_intel_mcp.render`, which turns a report (markdown) or an executive overview (JSON) into one [self-contained HTML page](mcp/README.md#rendering-a-markdown-report).
+Also: feed-data sanitization and per-adapter egress allowlists; env-var or HashiCorp Vault credentials; protocol credential bundles and a bring-your-own-endpoint adapter base for gRPC/MQTT/WebSocket/GraphQL, whose first concrete subclass is the MISP ZeroMQ subscriber; recorded feed cassettes replayed offline so parsing is tested against bytes the services actually sent; and `python -P -E -m threat_intel_mcp.render`, which turns a report (markdown) or an executive overview (JSON) into one [self-contained HTML page](mcp/README.md#rendering-a-markdown-report).
 
 ```bash
 cd mcp
-pip install -e .
+pip install -e . -c constraints-dev.txt   # the versions the tests ran on; by digest: mcp/README.md, Quick start
 # Set whichever API keys you have:
 export QFEEDS_API_KEY=...
 export ABUSEIPDB_API_KEY=...
@@ -286,36 +290,29 @@ export PULSEDIVE_API_KEY=...
 # Your own APIs, if you added any (docs/add-your-own-api.md):
 # export THREAT_INTEL_CUSTOM_FEEDS=~/threat-intel-feeds.json CUSTOM_<ID>_API_KEY=...
 # Several sources need no key at all — see "Nothing here needs a key to start" below
-python -P -m threat_intel_mcp   # stdio transport; -P keeps the folder you are in off the import path
+python -P -E -m threat_intel_mcp   # stdio transport; -P and -E keep the folder you are in off the import path
 ```
 
-Configure in Claude Code (`claude mcp add -s project` writes this to the project's `.mcp.json`; the plugin manifest registers the same server automatically):
+Register it with Claude Code (the plugin manifest registers the same server automatically):
+
+```bash
+claude mcp add threat-intel -- python -P -E -m threat_intel_mcp
+```
+
+This writes the entry below to your own configuration, `~/.claude.json`. It holds no key: the server reads the environment of the `claude` process that starts it, so export your keys in that shell first ([local key setup](mcp/README.md#2-set-your-api-keys)).
 
 ```json
 {
   "mcpServers": {
     "threat-intel": {
       "command": "python",
-      "args": ["-P", "-m", "threat_intel_mcp"],
-      "env": {
-        "QFEEDS_API_KEY": "your-qfeeds-key",
-        "ABUSEIPDB_API_KEY": "your-abuseipdb-key",
-        "VIRUSTOTAL_API_KEY": "your-vt-key",
-        "OTX_API_KEY": "your-otx-key",
-        "SHODAN_API_KEY": "your-shodan-key",
-        "GREYNOISE_API_KEY": "your-greynoise-key",
-        "ANYRUN_API_KEY": "API-Key your-anyrun-token",
-        "INTEL471_EMAIL": "you@example.com", "INTEL471_API_KEY": "your-intel471-key",
-        "CENSYS_API_ID": "your-censys-id", "CENSYS_API_SECRET": "your-censys-secret",
-        "VULNCHECK_API_KEY": "your-vulncheck-key",
-        "NVD_API_KEY": "your-nvd-key",
-        "ABUSECH_AUTH_KEY": "your-abusech-key",
-        "PULSEDIVE_API_KEY": "your-pulsedive-key"
-      }
+      "args": ["-P", "-E", "-m", "threat_intel_mcp"]
     }
   }
 }
 ```
+
+`--scope project` writes the same entry to the project's `.mcp.json`, the file Claude Code means a team to commit. **Never put a key in that file**, by hand or with `-e NAME=value`: both end up in it as plain text.
 
 Tools exposed — IOC feeds: `fetch_all_iocs` (all IOC feeds concurrently, merged + deduplicated), `qfeeds_fetch_iocs`, `abuseipdb_fetch_blocklist`, `otx_fetch_iocs`, `shodan_fetch_iocs`, `greynoise_fetch_iocs`, `anyrun_fetch_iocs`, `intel471_fetch_iocs`, `censys_fetch_iocs`, `threatfox_fetch_iocs`, `openphish_fetch_iocs`, `urlhaus_fetch_iocs`, `feodo_fetch_iocs`, `pulsedive_fetch_iocs`; CVE feeds: `fetch_all_cves` (CISA KEV + NVD + VulnCheck KEV, merged + deduplicated by CVE ID), `cisa_kev_fetch_cves`, `nvd_fetch_cves`, `vulncheck_fetch_cves`; enrichment — these take what you already hold and score it, so none of them discovers anything or joins a fan-out: `virustotal_enrich_iocs` (indicators → verdicts), `epss_enrich_cves` (CVEs → exploitation probability), `osv_enrich_cves` (CVEs → affected packages and fixed versions); [your own APIs](docs/add-your-own-api.md): `custom_fetch_feed` (one of your feeds; the fetch-all tools include them) and `custom_enrich_indicators` (your own lookups); plus `list_available_feeds`.
 
@@ -332,7 +329,7 @@ There are **three kinds of credential**, and they do not go in the same place:
 | | What | Where it goes |
 |---|---|---|
 | **Feed keys** | The 15 adapter credentials (`NVD_API_KEY`, `VULNCHECK_API_KEY`, `ABUSECH_AUTH_KEY`, `PULSEDIVE_API_KEY`, …) | Locally, your environment; in a fork, repository secrets — read by `record-cassettes`, `live-feed-check`, `scheduled-report`'s `prefetch` job, `daily-feeds-prefetch` (manual-only) and, for `ABUSECH_AUTH_KEY` alone, `threatfox-prefetch` |
-| **Keys for APIs you add** | `CUSTOM_<ID>_API_KEY` and the like; `python -P -m threat_intel_mcp.custom check` names them ([guide](docs/add-your-own-api.md)) | Locally only: your environment or Vault. No workflow reads them |
+| **Keys for APIs you add** | `CUSTOM_<ID>_API_KEY` and the like; `python -P -E -m threat_intel_mcp.custom check` names them ([guide](docs/add-your-own-api.md)) | Locally only: your environment or Vault. No workflow reads them |
 | **Model credential** | `CLAUDE_CODE_OAUTH_TOKEN` *or* `ANTHROPIC_API_KEY` — only if you run the report workflow | Your fork's secrets for `scheduled-report` |
 
 **Never put a feed key in the agent's job** — CI fails the PR if you do. `scheduled-report.yml` runs an agent whose job is reading untrusted feed content and whose output is published, so any credential in its environment is reachable by a prompt injection and can leave in the published report. That is why the credentials sit in a *separate `prefetch` job* which runs a fixed script and hands the agent a data file: jobs get separate runners, so the agent's machine never holds a key. Same secrets, categorically different blast radius. The model credential cannot be moved out the same way, because the agent's own process needs it: so that agent has no shell and may write under `report-output/` only, and a third job, `verify`, publishes and checks the report on a machine the agent never touched.
@@ -351,13 +348,13 @@ The commonest surprise: **Actions secrets only exist inside a running workflow.*
 | `threatfox-prefetch` workflow (daily) | `secrets.ABUSECH_AUTH_KEY` | **yes** — that one key only; no agent in the job |
 | `scheduled-report` → `generate` job (the agent) | a data file from `prefetch`; model credential only | no, and CI fails the PR if you add them |
 
-**Copying `mcp/.env` is not enough — nothing loads that file for you.** Either register the keys with `claude mcp add -e KEY=...`, or `set -a; . ./mcp/.env; set +a` in the shell you launch `claude` from. Full mechanics, and the `xargs` pitfall that silently truncates the ANY.RUN key: [local key setup](mcp/README.md#2-set-your-api-keys).
+**Copying `mcp/.env` is not enough — nothing loads that file for you.** Either register the keys with `claude mcp add -e KEY=...` (your own configuration, never with `--scope project`), or `set -a; . ./mcp/.env; set +a` in the shell you launch `claude` from. Full mechanics, and the `xargs` pitfall that silently truncates the ANY.RUN key: [local key setup](mcp/README.md#2-set-your-api-keys).
 
 **Checking it worked:** read Appendix A of the report. A feed with no credential is reported `unverified` with a reason, never silently skipped.
 
 **Locally:** [`mcp/.env.example`](mcp/.env.example) lists every key with its signup URL and is pinned to the adapter code by a CI test, so the list cannot drift.
 
-**In a fork:** *Settings → Secrets and variables → Actions → New repository secret*. Fork secrets are not inherited from upstream — you create your own, and only the ones you want.
+**In a fork:** *Settings → Secrets and variables → Actions → New repository secret*. Fork secrets are not inherited from upstream — you create your own, and only the ones you want. Every workflow reads them from `main` only; to hold other branches to that too, keep them in [environments](SECURITY.md#keys-that-only-main-can-use).
 
 Best first four, all free: **AbuseIPDB**, **AlienVault OTX**, **VulnCheck** (a second KEV catalogue, broader than CISA's), and an **NVD key** (which lifts NVD from 5 to 50 requests/30s). Gotchas worth knowing before you debug one: give each secret the env var's exact name — five once differed, and went unread for weeks — ANY.RUN's value includes its `API-Key ` prefix, Censys and Intel 471 are *two* secrets each and fail credential resolution if only half is set, and NVD's key is optional while VulnCheck's is not.
 
@@ -368,7 +365,7 @@ Deeper: [local setup and Vault](mcp/README.md#2-set-your-api-keys) · [why feed 
 ## Output Validation
 
 ```bash
-pip install jsonschema rfc3339-validator
+pip install jsonschema rfc3339-validator -c mcp/constraints-dev.txt
 python - <<'PY'
 import json, jsonschema
 schema = json.load(open("skills/cyber-threat-intel/schemas/output.schema.json"))

@@ -323,3 +323,25 @@ class TestPaginationRateLimit:
         await adapter.fetch(feed_types=["malware_ip"])
 
         assert slept == [1.0], "exactly one pause, between page 1 and page 2"
+
+    @pytest.mark.asyncio
+    async def test_the_longest_walk_measured_is_read_to_its_end(
+        self, adapter, httpx_mock: HTTPXMock, monkeypatch
+    ):
+        """REGRESSION: the page limit was set to 25 without a measurement, and
+        the weekly run of 2026-12-28 had read 47 pages of malware_ip. Each run
+        after it would have left out 85,285 addresses, and cached nothing."""
+        monkeypatch.setattr(qfeeds, "PAGE_SIZE", 2)
+        longest = 47
+
+        def page(request: httpx.Request) -> httpx.Response:
+            n = int(request.url.params["page"])
+            lines = [f"198.51.{n}.1", f"198.51.{n}.2"]
+            return httpx.Response(200, text="\n".join(lines[: 1 if n == longest else 2]))
+
+        httpx_mock.add_callback(page, is_reusable=True)
+        for _ in range(2):  # the second from the cache
+            result = await adapter.fetch(feed_types=["malware_ip"])
+            assert result.record_count == 2 * longest - 1
+            assert result.partial_failure == []
+        assert len(httpx_mock.get_requests()) == longest

@@ -56,7 +56,7 @@ does not yet define these three objects, so their shape is not checked). **The s
 markdown**; the dashboard is produced by rendering that JSON:
 
 ```bash
-python -P -m threat_intel_mcp.render report.json -o overview.html
+python -P -E -m threat_intel_mcp.render report.json -o overview.html
 ```
 
 The result is a single self-contained landscape page (no external stylesheet,

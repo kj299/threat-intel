@@ -1,7 +1,7 @@
 """An operator's own APIs, added with a settings file and no code.
 
 See ``docs/add-your-own-api.md``. ``config`` reads and checks the file, ``adapter``
-talks to the APIs, and ``python -P -m threat_intel_mcp.custom`` checks and tries them.
+talks to the APIs, and ``python -P -E -m threat_intel_mcp.custom`` checks and tries them.
 """
 
 from __future__ import annotations

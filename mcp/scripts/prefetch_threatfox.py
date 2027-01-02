@@ -160,12 +160,16 @@ def _bounded_payload(payload):
 
 def encode(payload, key):
     raw = _json(payload)
-    encoded_key = json.dumps(key, ensure_ascii=False)[1:-1] if key else ""
-    if key and (key in raw or encoded_key in raw):
+    # As it stands, and without the white space around it: a key saved with a
+    # line break after it is sent, and so echoed, without it. Each also as JSON
+    # writes it.
+    forms = {key, key.strip()} - {""}
+    forms |= {json.dumps(form, ensure_ascii=False)[1:-1] for form in forms}
+    if any(form in raw for form in forms):
         raise RuntimeError("Credential material detected; artifact not written")
     if len(raw.encode("utf-8")) > MAX_OUTPUT_BYTES:
         raw = _bounded_payload(payload)
-    if (key and (key in raw or encoded_key in raw)) or len(
+    if any(form in raw for form in forms) or len(
         raw.encode("utf-8")
     ) > MAX_OUTPUT_BYTES:
         raise RuntimeError("Artifact safety check failed; artifact not written")

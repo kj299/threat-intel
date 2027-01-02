@@ -9,6 +9,7 @@ from pytest_httpx import HTTPXMock
 from threat_intel_mcp.adapters.anyrun import (
     AnyRunAdapter,
     FEED_TYPES,
+    MAX_PAGES,
     _normalize_stix_object,
 )
 
@@ -108,3 +109,52 @@ class TestFetch:
         await adapter.fetch(feed_types=["ip"])
         result = await adapter.fetch(feed_types=["ip"])
         assert result.record_count == 1
+
+
+def _page(n: int, **more) -> dict:
+    return {"objects": [{"type": "indicator", "pattern": f"[ipv4-addr:value = '203.0.113.{n}']"}], **more}
+
+
+class TestPaging:
+    """The vendor's SDK sends an answer's ``next`` back until an answer has none.
+    The adapter read the first answer and ignored it: whatever followed was
+    missing and the source was reported as consulted. Written from the SDK's
+    source; the service itself was not called."""
+
+    @pytest.mark.asyncio
+    async def test_next_is_followed_to_the_last_page(self, adapter, httpx_mock: HTTPXMock):
+        def answer(request: httpx.Request) -> httpx.Response:
+            at = request.url.params.get("next")
+            more = {None: {"more": True, "next": "p/2=="}, "p/2==": {"next": "p3"}, "p3": {"more": False}}
+            return httpx.Response(200, json=_page(len(httpx_mock.get_requests()), **more[at]))
+
+        httpx_mock.add_callback(answer, is_reusable=True)
+        for _ in range(2):  # the second from the cache
+            result = await adapter.fetch(feed_types=["ip"])
+            assert result.record_count == 3 and result.partial_failure == []
+
+        sent = [dict(r.url.params) for r in httpx_mock.get_requests()]
+        asked = {"match[type]": "indicator", "match[spec_version]": "2.1"}
+        assert sent == [asked, {**asked, "next": "p/2=="}, {**asked, "next": "p3"}]
+
+    @pytest.mark.asyncio
+    async def test_a_walk_with_no_last_page_stops_and_says_so(self, adapter, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(json=_page(1, more=True, next="again"), is_reusable=True)
+
+        for _ in range(2):  # and again from the cache
+            [note] = (await adapter.fetch(feed_types=["ip"])).partial_failure
+            assert "ANY.RUN ip" in note and f"limit of {MAX_PAGES} pages" in note
+        assert len(httpx_mock.get_requests()) == MAX_PAGES
+
+    @pytest.mark.asyncio
+    async def test_a_later_page_that_fails_keeps_the_pages_before_it(self, adapter, httpx_mock: HTTPXMock):
+        httpx_mock.add_response(json=_page(1, more=True, next="p2"))
+        httpx_mock.add_response(status_code=503)
+
+        result = await adapter.fetch(feed_types=["ip"])
+
+        assert [i["value"] for i in result.iocs] == ["203.0.113.1"]
+        assert result.feed_types_fetched == ["ip"]
+        [note] = result.partial_failure
+        assert "stopped at page 2 (HTTPStatusError: HTTP 503)" in note and "1 records" in note
+        assert adapter._cache == {}, "a second call may well read them all"

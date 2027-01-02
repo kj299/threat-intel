@@ -256,7 +256,7 @@ class TestUnderstoodButFiltered:
                     {"ip": "1.2.3.4", "classification": "benign"},
                     {"ip": "5.6.7.8", "classification": "unknown"},
                 ],
-                "complete": True,
+                "request_metadata": {"complete": True},
             },
         )
         result = await GreyNoiseAdapter(_Creds()).fetch(time_range="7d")

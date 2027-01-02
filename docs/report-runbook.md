@@ -67,7 +67,9 @@ with a chosen persona and time range. The time range is checked before anything 
 > see the Staleness guard section below for why that pairing was deliberately
 > broken. #169 also records why weekly rather than daily.
 
-**Enabling it:** the workflow needs one credential, as a repository secret.
+**Enabling it:** the workflow needs one credential, as a secret of the `model`
+environment ([why there](../SECURITY.md#keys-that-only-main-can-use); a repository
+secret works too, and every branch can then read it).
 Either works, and they bill differently:
 
 | Secret | Where it comes from | Billing |
@@ -349,7 +351,7 @@ described or ran it.
 > instead.** It is this section rendered in Windows PowerShell 5.1, and it
 > covers the platform failures that stopped the first live run (#76) — the
 > missing `py` launcher, the off-`PATH` console script, TLS 1.0 defaults,
-> here-string and BOM traps, and native stderr being rendered as an error.
+> here-string and encoding traps, and native stderr being rendered as an error.
 
 1. **Environment.** A Claude Code session on this repository. For a
    live-data report, configure the `threat-intel-mcp` server first (see
@@ -487,9 +489,10 @@ or consume a previous weekly report as fresh input.
 Download only the exact validated artifact. The GitHub connector's
 `download_workflow_artifact` can retrieve it when direct `gh run download` is
 blocked at the artifact host. This route was verified for report artifacts on
-2026-11-16; availability must be checked in each runtime. Inspect the ZIP and
-extract only the expected regular `feed-data.json` member, with an explicit
-uncompressed size limit;
+2026-11-16; availability must be checked in each runtime. The ZIP holds
+`feed-data.json` and, since 2027-01-01, `feed-digest.json`, the counts made for
+the report agent. Inspect it and extract only the expected regular
+`feed-data.json` member, with an explicit uncompressed size limit;
 do not execute artifact content or extract arbitrary paths.
 
 ```bash
@@ -498,9 +501,11 @@ python scripts/consume_threatfox.py --archive feed-data.zip \
   --expected-sha CAPTURED_MAIN_SHA --report-end REPORT_CUTOFF_UTC
 ```
 
-The helper accepts the downloaded ZIP with `--archive` and enforces the
-authorized 128 MiB compressed/uncompressed bound, exact single member name and
-regular-file type without extracting paths. `--payload` accepts an already
+The helper accepts the downloaded ZIP with `--archive` and enforces a 256 MiB
+compressed/uncompressed bound, exact member names (`feed-data.json`, alone or
+with `feed-digest.json`; only the first is read) and regular-file type without
+extracting paths. A refused archive is `unverified`, and the reason says what was
+wrong with it. `--payload` accepts an already
 validated JSON file under the same byte bound. It defaults to a two-hour freshness budget, requires a successful
 prefetch job from the expected main commit on an allowlisted workflow and event
 (`workflow_dispatch` for `scheduled-report.yml` and `daily-feeds-prefetch.yml`;
@@ -532,6 +537,11 @@ but 92,387,456 uncompressed bytes. An independent runtime correctly rejected it
 under its 50 MB limit. Do not raise the daily runtime's limit automatically. An explicit operator
 approval on November 16 subsequently authorized a bounded 128 MiB limit; retain
 regular-file, exact-name, path and provenance checks.
+The scripts here held that limit until 2027-01-02. The weekly file of 2026-12-28
+was 128,220,188 bytes, 6 MB below it, so the next one could have been refused;
+`consume_threatfox.py`, the daily consumers and `prefetch_daily_feeds.py` now stop
+at 256 MiB. That does not raise the limit of an independent runtime: it stays at
+what its operator approved.
 A controlled maintenance test ingested the known single-file artifact with an
 explicit 128 MiB bound, but that is not evidence of independent-runtime success.
 Any earlier verification task explicitly capped at 50 MB must retain its own
@@ -551,7 +561,7 @@ handoff of that dated snapshot can support the next report, but does not install
 an ongoing compact producer. A recurring compact artifact from Actions now exists:
 `threatfox-prefetch.yml` (scheduled on `main` since #251) publishes a
 ThreatFox-only `threatfox-feed-data` artifact capped at 1 MiB.
-An authorized 128 MiB consumer may instead ingest the existing full artifact
+A consumer whose authorized limit is high enough may instead ingest the existing full artifact
 while it remains within that bound; compact production is an optional improvement.
 If only an oversized full artifact or stale derivative is available, continue
 the daily report with ThreatFox unverified and disclose the integration gap.

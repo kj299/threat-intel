@@ -221,19 +221,19 @@ DeviceFileEvents
     by DeviceName, FolderPath, ActionType, InitiatingProcessFileName, InitiatingProcessCommandLine
 ```
 
-### Named-pipe / WMI persistence (T1021.002 / T1047)
+### Named pipes and WMI event subscriptions (T1021.002 / T1546.003)
 
-Sysmon-specific (no CIM root dataset), so this one carries a raw-sourcetype placeholder — pair it with the discovery query.
+Sysmon-specific (no CIM root dataset), so this one carries a raw-sourcetype placeholder — pair it with the discovery query. Sysmon writes a named pipe as events 17 and 18, and a WMI filter, consumer and the binding of the two as 19, 20 and 21. A permanent WMI subscription is rare on most hosts, so the WMI half needs no indicator; management and hardware-vendor software makes some.
 
 ```spl
-index=<EDR_INDEX> sourcetype=<SYSMON_SOURCETYPE> EventCode IN (17,18) pipe_name=<NAMED_PIPE>
-| table _time, host, process_name, pipe_name
+index=<EDR_INDEX> sourcetype=<SYSMON_SOURCETYPE> ((EventCode IN (17,18) pipe_name=<NAMED_PIPE>) OR EventCode IN (19,20,21))
+| table _time, host, EventCode, process_name, pipe_name, _raw
 ```
 ```kql
 DeviceEvents
 | where TimeGenerated > ago(7d)
-| where ActionType in ("NamedPipeEvent","WmiBindEvent")
-| where AdditionalFields has "<NAMED_PIPE_OR_WMI_FILTER>"
+| where (ActionType == "NamedPipeEvent" and AdditionalFields has "<NAMED_PIPE>")
+    or ActionType == "WmiBindEventFilterToConsumer"
 | project TimeGenerated, DeviceName, ActionType, InitiatingProcessFileName, AdditionalFields
 ```
 

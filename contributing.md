@@ -77,7 +77,7 @@ grep -r "\[.*\](.*\.md)" *.md skills/ | grep -i CHANGELOG
 # Both should return lowercase filenames: contributing.md, changelog.md
 ```
 
-A document that shows how to start the server, the renderer or the custom-feed command shows the launch with `-P` (`python -P -m threat_intel_mcp`). `mcp/tests/test_entrypoint.py` fails on any maintained file that shows one without it: without the flag Python puts the folder it is started in first on its import path.
+A document that shows how to start the server, the renderer or the custom-feed command shows the launch with `-P` and `-E` (`python -P -E -m threat_intel_mcp`). `mcp/tests/test_entrypoint.py` fails on any maintained file that shows one without both: without `-P` Python puts the folder it is started in first on its import path, and `-E` ignores a `PYTHONPATH` that would put it back.
 
 **If you edited `SKILL.md`:**
 - Frontmatter must remain valid YAML between `---` fences with `name: cyber-threat-intel` and a `description` ≤1024 chars
@@ -167,7 +167,7 @@ Applies to enterprise_soc and red_team personas.
 
 fix: correct NIST CSF mapping for incident response section
 
-Updates compliance mapping reference from ID.RA-1 to RS.AN-2 per NIST CSF 2.0 specification.
+Updates compliance mapping reference from ID.RA-01 to RS.MA-02 per NIST CSF 2.0 specification.
 
 docs: clarify source coverage protocol in README
 

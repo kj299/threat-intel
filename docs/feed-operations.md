@@ -32,7 +32,9 @@ that is dated evidence, not a current-health promise. The old CSV cassette
 
 Shodan empty responses require an entitlement check; Pulsedive refusal requires a
 quota/plan check. ANY.RUN, Intel 471 and Censys remain implemented despite absent
-recordings in this environment.
+recordings in this environment. Before buying access for Censys, read its transition
+guide: it has announced that the Search v2 API the adapter calls will be deprecated
+(vendor pages read 2027-01-02, no end date given there).
 
 ## Data contracts
 

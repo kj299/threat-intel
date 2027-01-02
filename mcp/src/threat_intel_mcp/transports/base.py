@@ -40,8 +40,8 @@ class ProtocolAdapter(ABC):
 
     Subclasses set ``name``, ``tier``, and ``protocol`` (a key in
     ``vault.protocols.PROTOCOL_CREDENTIALS`` when the transport carries
-    credentials; ``misp_zmq`` names ``"zmq"``, which has no bundle because MISP
-    ZeroMQ has no auth) and implement :meth:`_collect` and
+    credentials; ``misp_zmq`` names ``"zmq"``, which has no bundle because that
+    adapter sends none) and implement :meth:`_collect` and
     :meth:`_normalize`. The base supplies a complete :meth:`fetch` that validates
     and deduplicates output and returns a ``FetchResult`` identical in shape to
     the REST adapters'.

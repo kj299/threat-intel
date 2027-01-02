@@ -1330,7 +1330,7 @@
               },
               "cwe_view": {
                 "type": "string",
-                "description": "Provenance of the chain relationship, e.g. CWE-1000 (Research Concepts CanPrecede/CanFollow), CWE-709 (Named Chains), CWE-1003 (NVD mapping)"
+                "description": "Provenance of the chain relationship, e.g. CWE-1000 (Complete Weakness Hierarchy CanPrecede/CanFollow), CWE-709 (Named Chains), CWE-1003 (NVD mapping)"
               },
               "links": {
                 "type": "array",

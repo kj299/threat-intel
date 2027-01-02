@@ -6,10 +6,13 @@ implementation is a design sketch.
 
 ─── It proves nothing about credential handling ─────────────────────────────
 
-MISP's ZeroMQ interface has **no authentication mechanism**. The official
-documentation states the channel "is available to localhost only," relying on
-network isolation rather than credentials. So this adapter loads no credential
-bundle and exercises none of ``vault/protocols.py``.
+**This adapter sends no credential**, so it loads no bundle and exercises none
+of ``vault/protocols.py``. MISP's publisher asks for none unless a user name is
+set: then it runs ZeroMQ's PLAIN check (``ZeroMQ_username`` and
+``ZeroMQ_password``, in ``mispzmq.py`` of MISP 2.4 and 2.5, read 2027-01-02) and
+refuses this adapter, which says so in ``partial_failure``. Until that date this
+docstring said MISP had no authentication at all. PLAIN does not encrypt, so
+network isolation is needed either way.
 
 That distinction is the whole reason #162 was narrowed away from #1's scope. A
 merged ZeroMQ adapter is not evidence that the protocol credential path works;
@@ -45,6 +48,7 @@ making deliberately rather than by accident.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import sys
@@ -60,15 +64,23 @@ logger = logging.getLogger(__name__)
 # keep-alive handled separately below.
 INDICATOR_TOPICS = ("misp_json", "misp_json_attribute")
 
-# Emitted every minute regardless of activity. This is what distinguishes
+# Published when MISP has had nothing else to publish for ten seconds (``blpop``
+# with ``timeout=10`` in ``mispzmq.py``, MISP 2.4 and 2.5), so a working channel
+# is never silent for much longer. This is what distinguishes
 # "connected, nothing published" from "never connected" — the transport-level
 # form of the empty-parse distinction in #106. Without it, a silent window and a
 # broken subscription look identical, and reporting a confident `0` from a
 # connection that never opened is exactly the failure that guard exists for.
 KEEPALIVE_TOPIC = "misp_json_self"
 
-# What one window may take in. The channel has no authentication, so whoever is
-# at the other end is the feed, and each of these is a limit on what that end
+# A window this long with no frame at all is a broken subscription: three times
+# the ten seconds above, so that one late keep-alive is not taken for it. It was
+# 61 seconds, from a keep-alive believed to come once a minute.
+SILENCE_IS_BROKEN_SECONDS = 30
+
+# What one window may take in. Nothing proves to this adapter who is at the other
+# end (PLAIN, where it is used, checks the subscriber), so whoever is there is
+# the feed, and each of these is a limit on what that end
 # can make this process hold. A published MISP event can be large, so the frame
 # limit is high, and the others are set with that in mind.
 #
@@ -112,14 +124,16 @@ _MAX_TYPE_CHARS = 64
 # taken as closed for good. ZeroMQ announces the retry in the same instant.
 _RECONNECT_GRACE_SECONDS = 0.25
 
-# MISP attribute type -> ioc_network type. MISP has ~100 attribute types; only
+# MISP attribute type -> ioc_network type, where ``_ADDRESS`` is settled by the
+# value (``_address_type``). MISP has ~100 attribute types; only
 # the network ones map. Anything absent is skipped rather than guessed, which is
 # why `_normalize` returns None instead of inventing a type.
+_ADDRESS = "address"
 _TYPE_MAP = {
-    "ip-src": "IPv4",
-    "ip-dst": "IPv4",
-    "ip-src|port": "IPv4",
-    "ip-dst|port": "IPv4",
+    "ip-src": _ADDRESS,
+    "ip-dst": _ADDRESS,
+    "ip-src|port": _ADDRESS,
+    "ip-dst|port": _ADDRESS,
     "domain": "Domain",
     "hostname": "Domain",
     "domain|ip": "Domain",
@@ -179,9 +193,9 @@ class MISPZMQAdapter(ProtocolAdapter):
         the fan-out then degrades this source to `unverified`, which is the
         honest answer. Returning `[]` would publish a confident zero from a
         connection that never opened. Silence is told apart from a dead
-        endpoint only when `window_seconds` is at least 61, long enough to
-        have seen the per-minute keep-alive: at the default 5 seconds both
-        return `[]`.
+        endpoint only when `window_seconds` is at least
+        ``SILENCE_IS_BROKEN_SECONDS``, long enough to have seen a keep-alive:
+        at the default 5 seconds both return `[]`.
         """
         try:
             import zmq  # noqa: PLC0415
@@ -202,10 +216,10 @@ class MISPZMQAdapter(ProtocolAdapter):
         # keep-alive, and the keep-alive is how a quiet window is told apart
         # from a dead one.
         socket.setsockopt(zmq.SUBSCRIBE, b"")
-        # The channel has no authentication, so whoever is at the other end is
-        # the feed. A frame over the limit is refused by the socket itself,
-        # before any of it is held here, and no more than a few frames wait in
-        # the socket while this loop is busy with one (see the limits above).
+        # Whoever is at the other end is the feed. A frame over the limit is
+        # refused by the socket itself, before any of it is held here, and no
+        # more than a few frames wait in the socket while this loop is busy
+        # with one (see the limits above).
         socket.setsockopt(zmq.MAXMSGSIZE, MAX_FRAME_BYTES)
         socket.setsockopt(zmq.RCVHWM, MAX_QUEUED_FRAMES)
         # The socket refuses an over-size frame by closing the connection, and
@@ -214,12 +228,19 @@ class MISPZMQAdapter(ProtocolAdapter):
         # Its monitor does say so, as a disconnect that no retry follows. Seen
         # on loopback with libzmq 4.3.5: a lost connection, a publisher that
         # restarts and a peer that is not ZeroMQ at all are each followed by a
-        # retry in the same instant, and the over-size frame by nothing.
-        monitor = socket.get_monitor_socket(zmq.EVENT_DISCONNECTED | zmq.EVENT_CONNECT_RETRIED)
+        # retry in the same instant, and the over-size frame by nothing. Nor is
+        # a handshake the publisher refuses, which is announced just before the
+        # disconnect: a publisher that asks for a user name and password, or
+        # for a key, was reported as an over-size frame until 2027-01-02.
+        refusals = zmq.EVENT_HANDSHAKE_FAILED_PROTOCOL | zmq.EVENT_HANDSHAKE_FAILED_AUTH
+        monitor = socket.get_monitor_socket(
+            zmq.EVENT_DISCONNECTED | zmq.EVENT_CONNECT_RETRIED | refusals
+        )
         raw: list[dict[str, Any]] = []
         held = 0
         saw_any_frame = False
         closed_for_good = False  # set by ``watch``
+        handshake_refused = False  # set by ``watch``
 
         def take(frame: bytes) -> bool:
             """Keep what one frame carries. True when a limit ends the window."""
@@ -253,9 +274,11 @@ class MISPZMQAdapter(ProtocolAdapter):
 
         async def watch() -> None:
             """Return once the connection has been closed and is not being reopened."""
-            nonlocal closed_for_good
+            nonlocal closed_for_good, handshake_refused
             while True:
                 event = parse_monitor_message(await monitor.recv_multipart())["event"]
+                if event & refusals:
+                    handshake_refused = True  # the disconnect is the next event
                 if event != zmq.EVENT_DISCONNECTED:
                     continue
                 closed_for_good = True
@@ -265,7 +288,7 @@ class MISPZMQAdapter(ProtocolAdapter):
                     return
                 # A retry was announced: the publisher went away, and the
                 # socket is reconnecting as it does for any lost connection.
-                closed_for_good = False
+                closed_for_good = handshake_refused = False
 
         watching = asyncio.ensure_future(watch())
         receiving: asyncio.Future[bytes] | None = None
@@ -296,9 +319,14 @@ class MISPZMQAdapter(ProtocolAdapter):
                 # What arrived before the connection closed has been read by
                 # now: a frame that is waiting answers ``recv`` at once, so the
                 # loop above took each one before it saw that the watch was
-                # over. Worded as what was seen. An over-size frame is the
-                # cause this was tested with; ZeroMQ gives the reason for none.
+                # over. Worded as what was seen. ZeroMQ names a handshake that
+                # failed; of any other close it gives no reason, and an
+                # over-size frame is the cause this was tested with.
                 partial_failure.append(
+                    f"{self.name}: the publisher refused the connection, as it does when it asks for a "
+                    "user name and password, which this adapter does not send; the window ended early, "
+                    "and what was published after that was not read"
+                    if handshake_refused else
                     f"{self.name}: the socket closed the connection and did not reconnect, as it does "
                     f"when it refuses a frame over its limit of {MAX_FRAME_BYTES // 1024 ** 2} MiB; the "
                     "window ended early, and what was published after that was not read"
@@ -312,15 +340,19 @@ class MISPZMQAdapter(ProtocolAdapter):
             monitor.close(linger=0)
             socket.close(linger=0)
 
-        # Connected but not one frame — not even the per-minute keep-alive —
-        # over a window long enough to have seen one. That is a subscription
-        # that is not receiving, not a quiet MISP instance, so say so rather
-        # than reporting zero.
-        if not saw_any_frame and self.window_seconds >= 61:
+        # Not one frame — not even a keep-alive — over a window long enough to
+        # have seen one. That is a subscription that is not receiving, not a
+        # quiet MISP instance, so say so rather than reporting zero. A window
+        # that ended early has given its own reason, which this must not hide.
+        if (
+            not saw_any_frame
+            and not partial_failure
+            and self.window_seconds >= SILENCE_IS_BROKEN_SECONDS
+        ):
             raise UpstreamFormatError(
                 f"{self.name}: no frames in {self.window_seconds}s, including no "
-                f"'{KEEPALIVE_TOPIC}' keep-alive (published every minute) — the "
-                "subscription is not receiving"
+                f"'{KEEPALIVE_TOPIC}' keep-alive (published after ten seconds with "
+                "nothing else) — the subscription is not receiving"
             )
         return raw
 
@@ -391,8 +423,9 @@ class MISPZMQAdapter(ProtocolAdapter):
         kept = _kept(raw)
         if kept is None:
             return None
+        kind = _TYPE_MAP[kept["type"].lower()]
         ioc: dict[str, Any] = {
-            "type": _TYPE_MAP[kept["type"].lower()],
+            "type": _address_type(kept["value"]) if kind == _ADDRESS else kind,
             "value": kept["value"],
             # MISP publishes no confidence score. "Medium" is the honest floor
             # for an analyst-curated, to_ids-flagged attribute — claiming High
@@ -406,6 +439,20 @@ class MISPZMQAdapter(ProtocolAdapter):
         if "category" in kept:
             ioc["tags"] = [kept["category"]]
         return ioc
+
+
+def _address_type(value: str) -> str:
+    """The type of an ``ip-src`` or ``ip-dst`` value, which MISP lets be any of three.
+
+    An IPv6 address or a network in CIDR form was labelled IPv4 and dropped later
+    for not matching its label. What is no address at all still is.
+    """
+    if "/" in value:
+        return "CIDR_Range"
+    try:
+        return "IPv6" if ipaddress.ip_address(value).version == 6 else "IPv4"
+    except ValueError:
+        return "IPv4"
 
 
 def _flag(value: Any) -> bool:

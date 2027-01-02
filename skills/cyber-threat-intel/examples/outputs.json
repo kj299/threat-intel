@@ -893,20 +893,20 @@
           },
           {
             "chain_id": "MEMSAFE-RCE-1",
-            "name": "Integer overflow to code execution (named chain)",
+            "name": "Integer overflow to buffer overflow (CWE-680)",
             "chain_type": "named_chain",
             "cwe_view": "CWE-709",
+            "evidence_basis": "named_chain_catalog",
             "links": [
               { "cwe_id": "CWE-190", "role": "primary", "mitre_id": "T1203", "tactic": "Execution", "evidence": "Unchecked size arithmetic in a media-parsing path", "detection_opportunity": "Malformed media file with anomalous length fields", "data_source": "Network IDS / file sandbox", "source": "Project Zero" },
-              { "cwe_id": "CWE-787", "role": "resultant", "mitre_id": "T1203", "tactic": "Execution", "evidence": "Overflowed allocation yields out-of-bounds write", "detection_opportunity": "Process crash / heap corruption telemetry on the parser process", "data_source": "EDR / crash reporting", "source": "Project Zero" },
-              { "cwe_id": "CWE-94", "role": "resultant", "mitre_id": "T1203", "tactic": "Execution", "evidence": "Controlled write redirected to attacker code", "detection_opportunity": "Unexpected child process / RWX allocation from the parser", "data_source": "EDR process events", "source": "MITRE ATT&CK" }
+              { "cwe_id": "CWE-119", "role": "resultant", "mitre_id": "T1203", "tactic": "Execution", "evidence": "The undersized allocation is written past its end", "detection_opportunity": "Process crash / heap corruption telemetry on the parser process, then an unexpected child process or RWX allocation from it", "data_source": "EDR / crash reporting", "source": "Project Zero" }
             ],
-            "enabling_conditions": ["attacker-supplied media reaches the vulnerable parser", "no bounds check between CWE-190 and CWE-787"],
+            "enabling_conditions": ["attacker-supplied media reaches the vulnerable parser", "no bounds check between CWE-190 and CWE-119"],
             "ai_assist_factor": "high",
             "time_to_exploit": { "observed_days": 1, "trend": "accelerating", "source": "Project Zero 0day In the Wild" },
             "break_points": [
-              { "at_link": "CWE-190", "control": "Checked/saturating arithmetic and size validation before allocation", "control_type": "preventive", "rationale": "Breaks the named chain at the integer-overflow→OOB-write boundary, invalidating the RCE tail", "mapped_mitigation": "NIST SI-10" },
-              { "at_link": "CWE-94", "control": "Sandbox the parser and alert on anomalous child processes", "control_type": "detective", "rationale": "Backstop if the overflow is reached on unpatched builds", "mapped_mitigation": "MITRE M1040", "detection_telemetry": "EDR: media-parser process spawning a shell or allocating RWX memory" }
+              { "at_link": "CWE-190", "control": "Checked/saturating arithmetic and size validation before allocation", "control_type": "preventive", "rationale": "Breaks CWE-680 at its first link: the allocation is never undersized, so nothing is written past it", "mapped_mitigation": "NIST SI-10" },
+              { "at_link": "CWE-119", "control": "Sandbox the parser and alert on anomalous child processes", "control_type": "detective", "rationale": "Backstop if the overflow is reached on unpatched builds", "mapped_mitigation": "MITRE M1040", "detection_telemetry": "EDR: media-parser process spawning a shell or allocating RWX memory" }
             ],
             "terminal_impact": "Remote code execution in the context of the media application",
             "score": 91,

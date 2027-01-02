@@ -63,12 +63,10 @@ RISK_BANDS: tuple[tuple[int, int, str, str], ...] = (
 )
 
 # Status palette, used only for alert level. Always paired with icon + label.
+# The levels are the schema's; its fourth, `normal`, has no banner.
 _ALERT_STATUS: dict[str, tuple[str, str]] = {
-    "low": ("#0ca30c", "●"),
-    "guarded": ("#0ca30c", "●"),
     "elevated": ("#fab219", "▲"),
     "high": ("#ec835a", "▲"),
-    "severe": ("#d03b3b", "■"),
     "critical": ("#d03b3b", "■"),
 }
 
@@ -191,7 +189,8 @@ def _coverage_band(badge: str | None, ledger: Any) -> str:
 
 def _alert(alert: dict[str, Any]) -> str:
     level = str(alert.get("level") or "").strip()
-    if not level:
+    # SKILL.md: a banner only if warranted, and `normal` does not warrant one.
+    if level.lower() in ("", "normal"):
         return ""
     # The schema carries a `color`, but palette choices are not delegated to
     # model output: an arbitrary hex would break both the greyscale guarantee

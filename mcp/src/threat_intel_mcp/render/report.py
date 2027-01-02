@@ -1,6 +1,6 @@
 """Render a threat-intel markdown report as one self-contained HTML page.
 
-    python -P -m threat_intel_mcp.render report.md -o report.html --label "Live feeds"
+    python -P -E -m threat_intel_mcp.render report.md -o report.html --label "Live feeds"
 
 The skill's scheduled run publishes its report as markdown to a job log, which is
 a poor way to read a week of intelligence. This turns that markdown into a page
@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 
 _INSTALL_HINT = (
     "rendering a markdown report needs markdown-it-py. "
-    'From the repository root: pip install -e "mcp[report]"'
+    'From the repository root: pip install -e "mcp[report]" -c mcp/constraints-dev.txt'
 )
 
 _HEADER_KEYS = ("Generated", "Coverage", "Time Range", "Scope", "Persona")

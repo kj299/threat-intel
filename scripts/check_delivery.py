@@ -1,7 +1,8 @@
 """Check recent successful report runs for an unexpired delivery artifact.
 
 Input is a list of workflow runs with their `artifacts` arrays attached. A green
-run without a report artifact is not delivery. Network collection belongs to the
+run without a report artifact is not delivery, and neither is a run of another
+branch. Network collection belongs to the
 workflow; this decision is deterministic and independently testable.
 """
 import argparse
@@ -14,6 +15,10 @@ def delivered(runs, *, now, max_age_days=10):
     cutoff = now - timedelta(days=max_age_days)
     for run in runs:
         if run.get('conclusion') != 'success':
+            continue
+        # A dispatch can name any branch, and a run of another branch's workflow
+        # is not the report this repository delivers.
+        if run.get('head_branch') != 'main':
             continue
         stamp = datetime.fromisoformat(run['created_at'].replace('Z', '+00:00'))
         if not cutoff <= stamp <= now:

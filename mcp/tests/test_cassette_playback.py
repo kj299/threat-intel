@@ -486,8 +486,12 @@ async def test_abuseipdb_parses_the_real_blocklist():
 
     result = await _play("abuseipdb", AbuseIPDBAdapter(_AnyKey()), time_range="7d")
     assert result.record_count > 0
-    assert all(i["type"] in ("IPv4", "IPv6") for i in result.iocs)
-    assert finalize_iocs(result.iocs), "every real AbuseIPDB IOC was dropped by finalize_iocs"
+    # The recorded list holds 19 IPv6 addresses among its 10,000. Each was
+    # labelled IPv4 and dropped by finalize_iocs, which "something survives"
+    # did not notice.
+    kept = finalize_iocs(result.iocs)
+    assert len(kept) == len({i["value"] for i in result.iocs}) == 10_000
+    assert sum(i["type"] == "IPv6" for i in kept) == 19
 
 
 @_requires("otx")
@@ -504,12 +508,30 @@ async def test_otx_parses_the_real_pulses():
 
 @_requires("greynoise")
 @pytest.mark.asyncio
-async def test_greynoise_parses_the_real_query():
-    from threat_intel_mcp.adapters.greynoise import GreyNoiseAdapter
+async def test_greynoise_parses_the_real_query(httpx_mock):
+    """REGRESSION: the adapter looked for the paging fields beside ``data``,
+    where GreyNoise does not put them, so it read one page of 100 and called
+    the source consulted. Every mock in the suite had the same wrong shape,
+    which is why the recorded answer is served here and its numbers are held.
 
-    result = await _play("greynoise", GreyNoiseAdapter(_AnyKey()), time_range="7d")
-    assert result.record_count > 0
+    The recording holds page 1 only, so the same answer is given for each page.
+    """
+    from threat_intel_mcp.adapters.greynoise import MAX_PAGES, GreyNoiseAdapter
+
+    doc = yaml.safe_load(cassette_path("greynoise").read_text())
+    recorded = json.loads(doc["interactions"][0]["response"]["body"]["string"])
+    asked = doc["interactions"][0]["request"]["uri"]
+    httpx_mock.add_response(json=recorded, is_reusable=True)
+
+    result = await GreyNoiseAdapter(_AnyKey()).fetch(time_range="7d")
     assert finalize_iocs(result.iocs), "every real GreyNoise IOC was dropped by finalize_iocs"
+
+    first, *later = httpx_mock.get_requests()
+    assert str(first.url) == asked and len(later) == MAX_PAGES - 1
+    scroll = recorded["request_metadata"]["scroll"]
+    assert {r.url.params["scroll"] for r in later} == {scroll}
+    [note] = result.partial_failure
+    assert "300 of 212,702 records" in note
 
 
 @_requires("shodan")

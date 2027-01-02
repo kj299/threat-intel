@@ -62,13 +62,17 @@ INTER_PAGE_DELAY_SECONDS = 1.0
 # The most pages one feed type is walked. The walk used to stop only when a page
 # came back short, so a server that never sent a short one was asked for the
 # next page for as long as the process ran: 717 requests in eight seconds in the
-# review's test, none of them the last. How long a real walk is has not been
-# seen: the recording (tests/cassettes/qfeeds.yaml) holds, for each feed type,
-# one full page of 4,000 and then HTTP 429 for the second, so it shows only
-# that each feed is longer than one page. 25 pages is 100,000 records of one
-# feed type, a limit chosen and not measured. A walk that stops here is
-# partial, and says so (``capped_note``).
-MAX_PAGES = 25
+# review's test, none of them the last.
+#
+# The length is measured, from the "Fetch feeds" logs of the five weekly report
+# runs from 2026-11-30 to 2026-12-28 (runs 46470108408 to 52316674843), all read
+# to the end: malware_ip held 128,303 to 185,285 records in 33 to 47 pages, and
+# malware_domains 29,329 to 45,375 in 8 to 12. A limit of 25, set for one day,
+# was below all five. 100 pages is twice the longest walk seen. At the 1.4 to
+# 1.6 seconds a page took there, that is under three minutes of the five one
+# source has (``resilience.guarded_fetch``). A walk that stops here is partial,
+# and says so (``capped_note``).
+MAX_PAGES = 100
 
 
 class QFeedsAdapter:

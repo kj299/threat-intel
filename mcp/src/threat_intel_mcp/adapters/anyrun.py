@@ -9,11 +9,17 @@ passed through verbatim, so ``ANYRUN_API_KEY`` must be the full Authorization
 value ANY.RUN issues (e.g. ``API-Key <token>``). Sourced from the injected
 CredentialProvider as ``credentials.get("anyrun", "api_key")``.
 
-API characteristics (verified against the official anyrun-sdk, 2026):
+API characteristics (read from the official anyrun-sdk, 2026; no answer of the
+service has been seen, because there is no credential here and no recording):
   - Endpoint: ``GET /v1/feeds/taxii2/api1/collections/{collection_id}/objects/``
     ``?match[type]=indicator&match[spec_version]=2.1``
   - Typed collections (static IDs from the SDK config): ip, domain, url
-  - Response: a STIX bundle/envelope ``{"objects": [ {stix indicator}, ... ]}``
+  - Response: a STIX bundle/envelope ``{"objects": [ {stix indicator}, ... ]}``,
+    with a ``next`` when there is another page. The SDK sends it back as the
+    query parameter ``next`` until an answer has none (commit 0f49c99,
+    ``iterators/threat_intelligence/feeds/taxii_stix_iterator.py``), and so
+    does this adapter. ``limit`` is not sent: by the SDK's description every
+    indicator is then included, and if so the first page is the only one.
   - Each indicator carries a STIX 2.1 ``pattern`` (e.g. ``[ipv4-addr:value =
     '1.2.3.4']``) which is parsed for the network IOC value.
   - Feed changes slowly relative to a report — cache TTL 3600 s.
@@ -32,11 +38,18 @@ from typing import Any
 
 import httpx
 
-from ..audit import log_tool_call
+from ..audit import log_tool_call, safe_reason
 from ..netpolicy import egress_event_hooks
 from ..stix_patterns import extract_network_iocs
 from ..vault.base import CredentialProvider, header_credential
-from .base import CappedAsyncClient, FetchResult, guard_parsed, read_json
+from .base import (
+    CappedAsyncClient,
+    FetchResult,
+    broken_off_note,
+    capped_note,
+    guard_parsed,
+    read_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +66,11 @@ FEED_TYPES: dict[str, str] = {
 DEFAULT_FEED_TYPES = list(FEED_TYPES.keys())
 
 CACHE_TTL_SECONDS = 3600
+
+# The most pages one collection is walked, so that a service that always names a
+# next page is not asked forever. Chosen and not measured: how large a page is
+# has not been seen. The SDK asks for 10,000 objects a page.
+MAX_PAGES = 10
 
 
 def _confidence(stix_confidence: Any) -> str:
@@ -126,7 +144,7 @@ class AnyRunAdapter:
 
     def __init__(self, credentials: CredentialProvider) -> None:
         self._credentials = credentials
-        self._cache: dict[str, tuple[list[dict[str, Any]], float]] = {}
+        self._cache: dict[str, tuple[list[dict[str, Any]], list[str], float]] = {}
 
     def _make_client(self, api_key: str) -> httpx.AsyncClient:
         return CappedAsyncClient(
@@ -158,12 +176,15 @@ class AnyRunAdapter:
         t_start = time.monotonic()
         all_iocs: list[dict[str, Any]] = []
         failed: list[str] = []
+        notes: list[str] = []
         last_exc: Exception | None = None
 
         async with self._make_client(api_key) as client:
             for feed_type in requested:
                 try:
-                    all_iocs.extend(await self._fetch_collection(client, feed_type))
+                    iocs, cut = await self._fetch_collection(client, feed_type)
+                    all_iocs.extend(iocs)
+                    notes.extend(cut)
                 except Exception as exc:
                     logger.warning(
                         "ANY.RUN feed_type=%s fetch failed: %s",
@@ -192,8 +213,8 @@ class AnyRunAdapter:
             {"time_range": time_range, "feed_types": requested},
             record_count=len(all_iocs),
             latency_ms=latency_ms,
-            status="partial" if failed else "ok",
-            error=f"failed feed_types: {failed}" if failed else None,
+            status="partial" if failed or notes else "ok",
+            error="; ".join([f"failed feed_types: {failed}"] * bool(failed) + notes) or None,
         )
 
         return FetchResult(
@@ -204,50 +225,81 @@ class AnyRunAdapter:
             record_count=len(all_iocs),
             latency_ms=round(latency_ms, 1),
             feed_types_fetched=fetched,
-            partial_failure=failed,
+            partial_failure=failed + notes,
         )
 
     async def _fetch_collection(
         self, client: httpx.AsyncClient, feed_type: str
-    ) -> list[dict[str, Any]]:
-        """Fetch one TAXII collection's STIX objects, using the in-process cache."""
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Fetch one TAXII collection's STIX objects, using the in-process cache.
+
+        Returns the indicators and what ``partial_failure`` has to say of them.
+        A page after the first that fails ends the walk and keeps the pages
+        before it; such a walk is not cached. The first page still raises.
+        """
         now = time.monotonic()
         cached = self._cache.get(feed_type)
         if cached is not None:
-            cached_iocs, expiry = cached
+            cached_iocs, cached_notes, expiry = cached
             if now < expiry:
                 logger.debug(
                     "Cache hit: feed_type=%s records=%d", feed_type, len(cached_iocs)
                 )
-                return cached_iocs
+                return cached_iocs, cached_notes
 
         collection_id = FEED_TYPES[feed_type]
         url = f"{_TAXII_BASE}/{collection_id}/objects/"
         params = {"match[type]": "indicator", "match[spec_version]": "2.1"}
-        logger.info(
-            "ANY.RUN request: endpoint=/feeds/taxii2/api1/collections/%s/objects/",
-            feed_type,
-        )
-        resp = await client.get(url, params=params)
-        resp.raise_for_status()
-
-        body = read_json(resp, "ANY.RUN")
-        objects = body.get("objects") or []
         iocs: list[dict[str, Any]] = []
-        # A STIX object always carries a 'type'; one that does not is not STIX.
-        # Non-indicator objects (identity, marking-definition) are understood
-        # and correctly yield no IOCs.
-        understood = sum(1 for o in objects if isinstance(o, dict) and o.get("type"))
-        for obj in objects:
-            iocs.extend(_normalize_stix_object(obj))
+        notes: list[str] = []
+        envelope_found = False
+        seen = 0
+        understood = 0
+        whole_walk = True
+        for page in range(1, MAX_PAGES + 1):
+            logger.info(
+                "ANY.RUN request: endpoint=/feeds/taxii2/api1/collections/%s/objects/ page=%d",
+                feed_type,
+                page,
+            )
+            try:
+                resp = await client.get(url, params=params)
+                resp.raise_for_status()
+                body = read_json(resp, "ANY.RUN")
+            except Exception as exc:
+                if page == 1:
+                    raise
+                notes.append(broken_off_note(f"ANY.RUN {feed_type}", page, safe_reason(exc), seen))
+                logger.warning("ANY.RUN cut short: %s", notes[-1])
+                whole_walk = False
+                break
+
+            envelope_found = envelope_found or "objects" in body
+            objects = body.get("objects") or []
+            # A STIX object always carries a 'type'; one that does not is not STIX.
+            # Non-indicator objects (identity, marking-definition) are understood
+            # and correctly yield no IOCs.
+            seen += len(objects)
+            understood += sum(1 for o in objects if isinstance(o, dict) and o.get("type"))
+            for obj in objects:
+                iocs.extend(_normalize_stix_object(obj))
+
+            next_page = body.get("next")
+            if not next_page:
+                break
+            params = {**params, "next": next_page}
+        else:
+            notes.append(capped_note(f"ANY.RUN {feed_type}", seen, MAX_PAGES))
+
         guard_parsed(
             "ANY.RUN",
-            envelope_found="objects" in body,
+            envelope_found=envelope_found,
             envelope_desc="an 'objects' field (STIX bundle)",
-            items_seen=len(objects),
+            items_seen=seen,
             items_understood=understood,
         )
 
-        self._cache[feed_type] = (iocs, now + CACHE_TTL_SECONDS)
-        logger.info("ANY.RUN cached: feed_type=%s records=%d", feed_type, len(iocs))
-        return iocs
+        if whole_walk:
+            self._cache[feed_type] = (iocs, notes, now + CACHE_TTL_SECONDS)
+            logger.info("ANY.RUN cached: feed_type=%s records=%d", feed_type, len(iocs))
+        return iocs, notes

@@ -143,7 +143,7 @@ persona_profiles:
       detail_level: executive_summary
       # The skill emits markdown plus the structured risk_dashboard /
       # financial_impact / investment_recommendations data. The dashboard itself
-      # is rendered from that JSON by `python -P -m threat_intel_mcp.render`
+      # is rendered from that JSON by `python -P -E -m threat_intel_mcp.render`
       # (issue #110) — see references/personas.md, "Rendering the visual
       # dashboard".
       format: visual_dashboard
@@ -318,7 +318,7 @@ user_inputs:
         "attached" places the rendered dashboard at the head of the technical
         report. "separate" writes it as a companion artifact
         (report-output/<date>-threat-intel-executive.html) via
-        python -P -m threat_intel_mcp.render.
+        python -P -E -m threat_intel_mcp.render.
 
         This is additive rather than a widening of output_format, which names
         the primary deliverable and which everything downstream depends on.
@@ -482,10 +482,10 @@ analysis_modules:
     # CVE-level and CWE-level (weakness-class) chaining. Detail: references/cwe-chaining.md
     steps: [inventory, map_dependencies, identify_cve_chains, identify_cwe_chains, score_chains, recommend_breaks]
     cwe_chaining:
-      relationship_model: primary_resultant   # CWE-1000 research view; primary enables resultant
+      relationship_model: primary_resultant   # view CWE-1000; primary enables resultant
       chain_types: [primary_resultant, composite, named_chain, multi_branch]
       cwe_views:                              # provenance cited per chain (cwe_view field)
-        CWE-1000: research_concepts_canprecede_canfollow
+        CWE-1000: complete_weakness_hierarchy_canprecede_canfollow
         CWE-709: named_chains
         CWE-1003: nvd_cve_mapping
         CWE_top_25: prioritize_primary_links_to_harden_first
@@ -580,13 +580,13 @@ output_templates:
 compliance_mapping:
   frameworks:
     NIST_CSF_2:
-      threat_intel: [ID.RA-1, ID.RA-2, ID.RA-3]
-      vulnerability_mgmt: [ID.RA-1, PR.IP-12]
-      incident_response: [RS.AN-1, RS.AN-2]
+      threat_intel: [ID.RA-01, ID.RA-02, ID.RA-03]
+      vulnerability_mgmt: [ID.RA-01, PR.PS-02]
+      incident_response: [RS.MA-02, RS.MA-03, RS.MA-04]
     ISO_27001_2022:
       threat_intel: [A.5.7, A.8.8]
       vulnerability_mgmt: [A.8.8, A.8.9]
-    PCI_DSS_4:
+    PCI_DSS_4_0_1:
       threat_intel: ["5.2", "6.3", "11.3"]
       vulnerability_mgmt: ["6.3", "11.3"]
     DORA_EU:
@@ -594,7 +594,7 @@ compliance_mapping:
       incident_response: [Article_17, Article_19]
     NYDFS_23_NYCRR_500:
       threat_intel: ["500.05", "500.09"]
-      vulnerability_mgmt: ["500.05", "500.07"]
+      vulnerability_mgmt: ["500.05"]
     SOX:
       it_controls: ["Section_404"]
     GDPR:
@@ -626,7 +626,6 @@ execution:
 # =============================================================================
 metadata:
   created: "2026-03-30"
-  last_updated: "2026-11-24"
   # (URLhaus was removed in 1.20.0 at operator request and later returned as an
   # MCP adapter; source-matrix.md lists it in Tier 9 again.)
 

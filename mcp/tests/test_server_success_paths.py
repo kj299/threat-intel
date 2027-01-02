@@ -22,12 +22,16 @@ shape — rather than on any adapter, which have their own suites.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 import threat_intel_mcp.server as server
 from threat_intel_mcp.adapters.base import FetchResult
+from threat_intel_mcp.fanout import fan_out
+from threat_intel_mcp.resilience import CircuitBreaker
 from threat_intel_mcp.vault.base import CredentialError
-from threat_intel_mcp.vulns import VulnFetchResult
+from threat_intel_mcp.vulns import VulnFetchResult, fan_out_vulns
 
 # ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -68,20 +72,11 @@ def _vuln_result(vulns: list, partial: list | None = None) -> VulnFetchResult:
     )
 
 
-# AbuseIPDB is one endpoint returning one list: its adapter ignores `feed_types`
-# and `partial_failure` is empty by construction, so the tool hardcodes
-# `consulted` rather than computing a partial status it can never reach. The
-# partial/unverified tests below skip it for that reason — forcing the status
-# block onto it would be a test that exists to make coverage tidy, not to assert
-# a behaviour the feed can exhibit.
-_SINGLE_ENDPOINT_TOOLS = {"abuseipdb_fetch_blocklist"}
-
-# Tool name -> the module-level adapter singleton it calls.
-# Pulsedive is deliberately absent: it ALWAYS reports partial_failure (a
-# one-page cap) and its tool reads records-returned rather than partial_failure
-# as the health signal, so `consulted`/`partial` mean something different there.
-# Forcing it through the generic partial/unverified assertions would test a
-# behaviour it cannot exhibit; it has its own test below.
+# Tool name -> the module-level adapter singleton it calls. Every one, with no
+# exception: AbuseIPDB was skipped below because its list could not come short,
+# which stopped being true when it began to report a full page, and its tool went
+# on saying `consulted`. Pulsedive had a rule of its own, by which the tool said
+# `consulted` of a fetch the fan-out calls `partial`.
 _IOC_TOOLS = {
     "qfeeds_fetch_iocs": "_qfeeds",
     "abuseipdb_fetch_blocklist": "_abuseipdb",
@@ -95,6 +90,7 @@ _IOC_TOOLS = {
     "openphish_fetch_iocs": "_openphish",
     "urlhaus_fetch_iocs": "_urlhaus",
     "feodo_fetch_iocs": "_feodo",
+    "pulsedive_fetch_iocs": "_pulsedive",
 }
 _VULN_TOOLS = {
     "cisa_kev_fetch_cves": "_cisa_kev",
@@ -131,8 +127,6 @@ async def test_ioc_tool_returns_consulted_on_a_clean_fetch(monkeypatch, tool, ad
 async def test_ioc_tool_is_partial_when_some_feed_types_failed(monkeypatch, tool, adapter):
     """Records came back but a feed type failed: `partial`, and the ledger
     must see the failure list rather than a clean `consulted`."""
-    if tool in _SINGLE_ENDPOINT_TOOLS:
-        pytest.skip(f"{tool} is a single endpoint; partial_failure cannot occur")
     _patch_fetch(monkeypatch, adapter, _ioc_result(_IOCS, partial=["malware_domains"]))
     out = await getattr(server, tool)(time_range="7d")
 
@@ -146,8 +140,6 @@ async def test_ioc_tool_is_partial_when_some_feed_types_failed(monkeypatch, tool
 async def test_ioc_tool_is_unverified_when_failures_left_nothing(monkeypatch, tool, adapter):
     """A failure list and zero survivors is `unverified` — the distinction that
     stops a feed that returned nothing usable from counting toward the badge."""
-    if tool in _SINGLE_ENDPOINT_TOOLS:
-        pytest.skip(f"{tool} is a single endpoint; partial_failure cannot occur")
     _patch_fetch(monkeypatch, adapter, _ioc_result([], partial=["malware_ip"]))
     out = await getattr(server, tool)(time_range="7d")
 
@@ -171,48 +163,33 @@ async def test_ioc_tool_surfaces_a_caller_error_verbatim(monkeypatch, tool, adap
         await getattr(server, tool)(time_range="seven days")
 
 
-# ── Pulsedive (special: records-returned is the health signal) ───────────────
-#
-# Pulsedive's free tier caps a fetch at one page, so the adapter ALWAYS reports
-# a partial_failure. The tool therefore cannot use the "partial_failure means
-# degraded" rule the other feeds share — a healthy fetch would be marked
-# `partial` forever — so it reads records-returned instead: `consulted` when the
-# page held records, `partial` when it came back empty. That inverted logic is
-# what these tests pin.
+# ── One fetch, one account of it ────────────────────────────────────────────
 
 
+def test_every_feed_the_server_registers_is_tested_here():
+    adapters = {getattr(server, attr) for attr in (*_IOC_TOOLS.values(), *_VULN_TOOLS.values())}
+    assert adapters == {s.adapter for s in server._FEED_SOURCES + server._VULN_SOURCES}
+
+
+@pytest.mark.parametrize("partial", [[], ["page_cap"]], ids=["whole", "cut"])
+@pytest.mark.parametrize("full", [True, False], ids=["records", "none"])
+@pytest.mark.parametrize("tool,adapter", sorted({**_IOC_TOOLS, **_VULN_TOOLS}.items()))
 @pytest.mark.asyncio
-async def test_pulsedive_consulted_despite_the_ever_present_partial_failure(monkeypatch):
-    """Records came back, so the fetch is `consulted` even though the one-page
-    cap always populates partial_failure — the whole point of the special
-    status rule."""
-    _patch_fetch(monkeypatch, "_pulsedive", _ioc_result(_IOCS, partial=["page_cap"]))
-    out = await server.pulsedive_fetch_iocs(time_range="7d")
+async def test_a_tool_and_the_fan_out_give_one_fetch_the_same_status(monkeypatch, tool, adapter, full, partial):
+    """REGRESSION: AbuseIPDB's full page and Pulsedive's one page were `partial`
+    from `fetch_all_iocs` and `consulted` from the feed's own tool, so a report
+    could claim more of a source by calling it alone."""
+    if tool in _VULN_TOOLS:
+        result, sources, gather = _vuln_result(_VULNS if full else [], partial), server._VULN_SOURCES, fan_out_vulns
+    else:
+        result, sources, gather = _ioc_result(_IOCS if full else [], partial), server._FEED_SOURCES, fan_out
+    _patch_fetch(monkeypatch, adapter, result)
+    [source] = [s for s in sources if s.adapter is getattr(server, adapter)]
 
-    assert out["coverage_ledger_entry"]["status"] == "consulted"
-    assert out["record_count"] == 2
-    assert out["partial_failure"] == ["page_cap"]
+    alone = (await getattr(server, tool)(time_range="7d"))["coverage_ledger_entry"]
+    [row] = (await gather([replace(source, breaker=CircuitBreaker("fresh"))]))["coverage_ledger"]
 
-
-@pytest.mark.asyncio
-async def test_pulsedive_is_partial_when_the_page_was_empty(monkeypatch):
-    """No records is `partial`, never `unverified`: the feed answered, the page
-    was simply empty, so it should not count as an outright failure."""
-    _patch_fetch(monkeypatch, "_pulsedive", _ioc_result([], partial=["page_cap"]))
-    out = await server.pulsedive_fetch_iocs(time_range="7d")
-
-    assert out["coverage_ledger_entry"]["status"] == "partial"
-    assert out["record_count"] == 0
-
-
-@pytest.mark.asyncio
-async def test_pulsedive_surfaces_a_caller_error_verbatim(monkeypatch):
-    async def bad_time_range(**_kwargs):
-        raise ValueError("time_range must look like 7d")
-
-    monkeypatch.setattr(server._pulsedive, "fetch", bad_time_range)
-    with pytest.raises(ValueError, match="time_range"):
-        await server.pulsedive_fetch_iocs(time_range="seven days")
+    assert alone == {key: row[key] for key in alone}
 
 
 # ── CVE tools ───────────────────────────────────────────────────────────────
@@ -237,6 +214,21 @@ async def test_vuln_tool_partial_and_unverified(monkeypatch, tool, adapter):
 
     _patch_fetch(monkeypatch, adapter, _vuln_result([], partial=["recent"]))
     assert (await getattr(server, tool)(time_range="7d"))["coverage_ledger_entry"]["status"] == "unverified"
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_failed_is_not_called_the_feeds_failure(monkeypatch):
+    """Feodo Tracker's key is optional too. A store that cannot be read was
+    reported as "upstream fetch failed", which sends the reader to abuse.ch."""
+
+    async def vault_down(**_kwargs):
+        raise CredentialError("vault sealed")
+
+    monkeypatch.setattr(server._feodo, "fetch", vault_down)
+    out = await server.feodo_fetch_iocs(time_range="7d")
+
+    assert out["coverage_ledger_entry"]["status"] == "unverified"
+    assert out["error"] == "Feodo Tracker credential provider unavailable"
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 
@@ -70,6 +71,83 @@ def test_nothing_says_to_install_this_package_by_name():
     sources = [*_prose_docs(), *(_REPO_ROOT / "mcp" / "src").rglob("*.py")]
     found = [p.relative_to(_REPO_ROOT).as_posix() for p in sources if by_name.search(p.read_text(encoding="utf-8"))]
     assert found == []
+
+
+# What follows `pip install`, up to the end of the line or of the code span it stands in.
+_PIP_RE = re.compile(r"\bpip3? install\b([^`\n]*)")
+
+
+def _unpinned(arguments: str) -> bool:
+    """True when `pip install <arguments>` takes whatever release is newest that day.
+
+    The words "`pip install`" and "`pip install -e`" name the command and install nothing.
+    """
+    words = shlex.split(arguments, comments=True)
+    valued = {"-c", "--constraint", "-r", "--requirement", "--only-binary"}
+    options = {word for word in words if word.startswith("-")}
+    targets = [
+        word
+        for (before, word) in zip([""] + words, words, strict=False)
+        if not word.startswith("-") and before not in valued
+    ]
+    named = [
+        word for (before, word) in zip([""] + words, words, strict=False) if before in ("-c", "--constraint")
+    ]
+
+    if not targets and not options & {"-r", "--requirement"}:
+        return False
+
+    return not (
+        "--require-hashes" in options
+        or {"--no-deps", "--no-build-isolation"} <= options
+        or any(name.endswith("constraints-dev.txt") for name in named)
+    )
+
+
+def test_every_documented_install_names_its_versions():
+    """A reader was told to install the server, and the validators, at whatever release was
+    newest that day, in the environment that then gets the feed keys, while the workflows
+    install by digest. `mcp/constraints-dev.txt` names a version for each of those packages."""
+    from threat_intel_mcp.render.report import _INSTALL_HINT
+
+    for loose in (' -e .', ' jsonschema rfc3339-validator', ' --upgrade pip', ' -e ".[report]"',
+                  ' -r requirements.txt', ' -e mcp  # -c constraints-dev.txt'):
+        assert _unpinned(loose), loose
+    for held in ('', ' -e', ' -e . -c constraints-dev.txt', ' --no-deps --no-build-isolation -e ./mcp',
+                 r' -e ".\mcp[dev]" -c mcp\constraints-dev.txt'):
+        assert not _unpinned(held), held
+
+    texts = {doc.relative_to(_REPO_ROOT).as_posix(): doc.read_text(encoding="utf-8") for doc in _prose_docs()}
+    texts["render/report.py"] = _INSTALL_HINT
+    commands = [(name, found) for (name, text) in texts.items() for found in _PIP_RE.findall(text)]
+
+    assert [pair for pair in commands if _unpinned(pair[1])] == []
+    assert len([1 for (_, found) in commands if "constraints-dev.txt" in found]) >= 7
+
+
+def test_no_document_writes_a_key_into_an_mcp_registration():
+    """Both READMEs showed fifteen feed keys in the JSON that `claude mcp add --scope project`
+    writes to `.mcp.json`, and one the Vault secret that reads them all. Claude Code means a
+    team to commit that file. The server inherits the environment, so no entry needs a key."""
+    secret = re.compile(r'"([A-Z][A-Z0-9_]*_(?:KEY|SECRET|TOKEN|PASSWORD|ID|EMAIL))"\s*:\s*"([^"]*)"')
+    assert secret.search('"OTX_API_KEY": "your-otx-key"')
+    entries = 0
+
+    for doc in _prose_docs():
+        name = doc.relative_to(_REPO_ROOT).as_posix()
+        text = doc.read_text(encoding="utf-8")
+        entries += text.count('"mcpServers"')
+        # `${NAME}` and `${NAME:-}` are read from the environment when the server starts.
+        written = [key for (key, value) in secret.findall(text) if not re.fullmatch(r"\$\{\w+(?::-)?\}", value)]
+        assert written == [], f"{name} gives {written} a value in a JSON entry"
+
+        for command in re.findall(r"claude mcp add(?:[^`\n]|\\\n)*", text):
+            shared = re.search(r"(?:-s|--scope)[ =]project", command)
+            assert not (shared and re.search(r"(?:-e|--env)[ =]", command)), f"{name}: {command}"
+
+    assert entries >= 3, "found almost no MCP registration in the documents -- has its form changed?"
+    ignored = (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".mcp.json" in ignored
 
 
 def _adapter_modules() -> set[str]:
@@ -927,3 +1005,155 @@ def test_the_skill_names_the_current_attack_tactics():
         ]
         missing = [x for x in enums[0] if x not in line and x != "Command and Control"]
         assert missing == ["Defense Evasion"], (path.name, missing)
+
+
+# --- Identifiers that belong to someone else ---------------------------------
+
+# Every chain in MITRE's view CWE-709, as its links: cwe.mitre.org/data/xml,
+# CWE 5.1 of 2026-12-16, read 2027-01-02.
+_MITRE_NAMED_CHAINS = {
+    "CWE-680": ["CWE-190", "CWE-119"],
+    "CWE-690": ["CWE-252", "CWE-476"],
+    "CWE-692": ["CWE-184", "CWE-79"],
+}
+
+
+def test_a_named_chain_is_one_mitre_lists():
+    """The skill calls a named chain its strongest provenance, and the one it gave
+    as an example (CWE-190, CWE-787, CWE-94) is not in MITRE's list and has no
+    relation there between its links. An example is what a report copies."""
+    skill = _REPO_ROOT / "skills/cyber-threat-intel"
+    claimed: dict[str, list[str]] = {}
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if (
+                node.get("chain_type") == "named_chain"
+                or node.get("cwe_view") == "CWE-709"
+                or node.get("evidence_basis") == "named_chain_catalog"
+            ):
+                claimed[f"outputs.json {node['chain_id']}"] = [x["cwe_id"] for x in node["links"]]
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    walk(json.loads((skill / "examples/outputs.json").read_text(encoding="utf-8")))
+    assert claimed, "no example claims a named chain -- renamed field?"
+    in_examples = len(claimed)
+    for doc in _prose_docs():
+        for row in doc.read_text(encoding="utf-8").splitlines():
+            cells = [cell.strip() for cell in row.split("|")]
+            if row.startswith("| ") and len(cells) > 4 and cells[2].startswith("named_chain"):
+                claimed[f"{doc.name} {cells[1]}"] = re.findall(r"CWE-\d+", cells[3])
+    assert len(claimed) > in_examples, "no table row claims a named chain -- layout drift?"
+    wrong = {where: links for where, links in claimed.items() if links not in _MITRE_NAMED_CHAINS.values()}
+    assert not wrong, f"called a named chain, and MITRE lists no such chain: {wrong}"
+
+
+# How many subcategories each category used here has in NIST's catalogue of CSF
+# 2.0 (github.com/usnistgov/oscal-content, read 2027-01-02). None of these three
+# has a withdrawn one among them; PR.IP and most of RS.AN are withdrawn.
+_CSF_2_CATEGORIES = {"ID.RA": 10, "PR.PS": 6, "RS.MA": 5}
+_CONTROL_RE = re.compile(r"[A-Z]{2}\.[A-Z]{2}-\d+|A\.\d+\.\d+|\d+(?:\.\d+)?")
+
+
+def _compliance_tables() -> dict[str, dict[str, list[set[str]]]]:
+    """{file: {framework: [controls named in each column]}} for every document
+    that holds the compliance table."""
+    tables: dict[str, dict[str, list[set[str]]]] = {}
+    for doc in _prose_docs():
+        rows: dict[str, list[set[str]]] = {}
+        inside = False
+        for line in doc.read_text(encoding="utf-8").splitlines():
+            if line.startswith("| Framework |"):
+                inside = True
+            elif not line.startswith("|"):
+                inside = False
+            elif inside and not line.startswith("|-"):
+                name, *cells = [cell.strip() for cell in line.strip("|").split("|")]
+                rows[name] = [set(_CONTROL_RE.findall(cell)) for cell in cells]
+        if rows:
+            tables[doc.relative_to(_REPO_ROOT).as_posix()] = rows
+    return tables
+
+
+def test_the_compliance_tables_say_what_the_spec_says():
+    """Four documents repeat the spec's compliance mapping and nothing compared
+    them. All five listed, under the name CSF 2.0, three controls that CSF 2.0
+    withdrew, and sent a patching action to NYDFS's section on access rights."""
+    import yaml
+
+    spec = yaml.safe_load(
+        (_REPO_ROOT / "skills/cyber-threat-intel/spec.yaml").read_text(encoding="utf-8")
+    )
+    frameworks = spec["compliance_mapping"]["frameworks"]
+    names = {
+        "NIST CSF 2.0": "NIST_CSF_2",
+        "ISO 27001:2022": "ISO_27001_2022",
+        "PCI DSS 4.0.1": "PCI_DSS_4_0_1",
+        "DORA (EU)": "DORA_EU",
+        "NYDFS 23 NYCRR 500": "NYDFS_23_NYCRR_500",
+        "SOX": "SOX",
+        "GDPR": "GDPR",
+    }
+    assert set(names.values()) == set(frameworks)
+    columns = ("threat_intel", "vulnerability_mgmt", "incident_response", "it_controls")
+
+    def controls(key: str, column: str) -> set[str]:
+        return set(_CONTROL_RE.findall(" ".join(frameworks[key].get(column, [])).replace("_", " ")))
+
+    tables = _compliance_tables()
+    assert set(tables) == {
+        "docs/index.md",
+        "skills/cyber-threat-intel/references/compliance-frameworks.md",
+        "standalone/cyber-threat-intel-prompt.md",
+        "standalone/cyber-threat-intel-skill.md",
+    }
+    wrong = []
+    for path, rows in tables.items():
+        assert set(rows) == set(names), path
+        for name, cells in rows.items():
+            expected = [controls(names[name], column) for column in columns]
+            if len(cells) == 1:  # docs/index.md gives one list for each framework
+                expected = [set().union(*expected)]
+            if cells != expected:
+                wrong.append(f"{path}: {name}: {cells}, spec.yaml says {expected}")
+    assert not wrong, "compliance tables contradict spec.yaml:\n  " + "\n  ".join(wrong)
+
+    csf = {control for column in columns for control in controls("NIST_CSF_2", column)}
+    unknown = [
+        control
+        for control in sorted(csf)
+        if not re.fullmatch(r"[A-Z]{2}\.[A-Z]{2}-\d{2}", control)
+        or not 1 <= int(control[6:]) <= _CSF_2_CATEGORIES.get(control[:5], 0)
+    ]
+    assert not unknown, f"not in CSF 2.0, or in a category this test does not hold yet: {unknown}"
+
+
+# Every value a starter compares `ActionType` with, and the file in Microsoft's Azure/Azure-Sentinel
+# repository where a query on the same table compares with it (read 2027-01-02). A value that does not
+# exist matches nothing and looks like a quiet estate. Microsoft Learn's table pages list no action
+# types: they point to the schema reference inside the portal.
+_ACTION_TYPES = {
+    "RegistryValueSet": "Parsers/ASimRegistryEvent/Parsers/ASimRegistryEventMicrosoft365D.yaml",
+    "RegistryKeyCreated": "Hunting Queries/Microsoft 365 Defender/Execution/detect-impacket-atexec.yaml",
+    "FileCreated": "Detections/DeviceFileEvents/PEfiledroppedinColorDriversFolder.yaml",
+    "FileModified": "Solutions/FalconFriday/Analytic Rules/DLLSideLoading.yaml",
+    "FileRenamed": "Detections/SecurityAlert/Massdownload_USBFileCopy.yaml",
+    "NamedPipeEvent": "Hunting Queries/Microsoft 365 Defender/Execution/detect-impacket-atexec.yaml",
+    "WmiBindEventFilterToConsumer": "Hunting Queries/Microsoft 365 Defender/Persistence/detect-impacket-wmipersist.yaml",
+}
+
+
+def _action_types(text: str) -> set[str]:
+    compared = re.findall(r"\bActionType\s*(?:in~?\s*\(([^)]*)\)|[=!]=\s*(\"[^\"]*\"))", text)
+    return {value for group in compared for part in group for value in re.findall(r'"([^"]+)"', part)}
+
+
+def test_every_defender_action_type_in_a_starter_is_a_known_one():
+    """REGRESSION: the WMI starter compared with `WmiBindEvent`, which no Defender event carries."""
+    written = _action_types((_REPO_ROOT / "skills/cyber-threat-intel/references/siem-queries.md").read_text(encoding="utf-8"))
+    assert written == set(_ACTION_TYPES)
+    assert _action_types('ActionType in ("NamedPipeEvent","WmiBindEvent")') == {"NamedPipeEvent", "WmiBindEvent"}

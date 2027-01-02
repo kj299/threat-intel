@@ -23,6 +23,7 @@ three imports the package, so they run in a job that has not installed it.
 from __future__ import annotations
 
 import importlib.util
+import json
 import pathlib
 import re
 import shlex
@@ -579,6 +580,15 @@ def test_the_required_job_runs_this_file():
     assert all((ROOT / "mcp" / "tests" / name).is_file() for name in TESTS_FILES)
 
 
+def test_the_startup_check_runs_before_anything_of_the_tree():
+    """REGRESSION: it was the last step but one. The steps before it start Python at the root, where a
+    planted `json.py` ran first, took itself out of the index, and the check found nothing."""
+    steps = _validate_steps()
+    assert steps[0]["uses"].startswith("actions/checkout@") and set(steps[0]) == {"uses", "with"}
+    assert set(steps[1]) == {"name", "run"}
+    assert steps[1]["run"] == "python3 -I scripts/check_agent_startup.py"
+
+
 def test_nothing_above_the_steps_switches_the_checks_off():
     """The job's keys and the workflow's triggers are held to what they are today, whole.
 
@@ -600,10 +610,13 @@ def test_nothing_above_the_steps_switches_the_checks_off():
     )
     assert "defaults" not in doc, "a workflow-level `defaults:` can change the shell every step runs in"
     job = doc["jobs"]["validate"]
-    assert set(job) == {"name", "runs-on", "timeout-minutes", "steps"}, (
+    assert set(job) == {"name", "runs-on", "timeout-minutes", "env", "steps"}, (
         "the validate job holds a key it did not have: `if:`, `needs:` and `continue-on-error:` can each let "
         "a required check pass without its steps passing, and `defaults:` can change the shell they run in"
     )
+    # Without it a `yaml.py` at the root is what the steps import, and one that
+    # ends the process with 0 turned every failing check of this job green.
+    assert job["env"] == {"PYTHONSAFEPATH": "1"}
     assert job["name"] == REQUIRED_CHECK
     assert job["runs-on"] == "ubuntu-latest"
 
@@ -716,3 +729,142 @@ def test_no_run_block_of_validate_yml_is_a_long_program():
         f"a `run:` block of validate.yml is over {MAX_RUN_LINES} lines: {long}. "
         "Write the check as a script under scripts/ with tests, and start it from the workflow."
     )
+
+
+# --- what every workflow file is held to ---------------------------------------
+#
+# Until 2027-01-02 nothing here noticed `actions/checkout@v7` in place of a
+# commit, a checkout that leaves its token on disk, `permissions: write-all` or a
+# `pull_request_target` trigger: each was tried, one at a time, with every test
+# green. The rules are written as what may be there, not as what may not.
+
+EXAMPLE = ROOT / "docs" / "examples" / "private-daily-feeds-prefetch.yml"
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+USES = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
+RELEASE = re.compile(r"# v\d+\.\d+\.\d+")
+
+# The rights a file's token may have. Anything else is added here, where a
+# reviewer sees it, in the pull request that needs it.
+RIGHTS = {
+    "live-feed-check.yml": {"contents": "read", "issues": "write"},
+    "record-cassettes.yml": {"contents": "write", "pull-requests": "write"},
+    "report-delivery.yml": {"contents": "read", "actions": "read"},
+    "report-staleness.yml": {"contents": "read", "issues": "write"},
+}
+READ_ONLY = {"contents": "read"}
+TRIGGERS = {"pull_request", "push", "schedule", "workflow_dispatch"}
+
+
+class _OneOfEachKey(yaml.SafeLoader):
+    """PyYAML keeps the last of two equal keys and says nothing; GitHub refuses the file."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = [self.construct_object(key, deep=True) for key, _ in node.value]
+        twice = sorted({str(key) for key in keys if keys.count(key) > 1})
+        if twice:
+            raise yaml.constructor.ConstructorError(None, None, f"written twice: {twice}", node.start_mark)
+        return super().construct_mapping(node, deep)
+
+
+def _read(path: pathlib.Path) -> dict:
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=_OneOfEachKey)  # noqa: S506 - a SafeLoader
+
+
+def _jobs(path: pathlib.Path) -> dict:
+    return _read(path)["jobs"]
+
+
+@pytest.mark.parametrize("path", [*WORKFLOWS, EXAMPLE], ids=lambda path: path.name)
+def test_every_workflow_is_held_to_the_same_rules(path):
+    text = path.read_text(encoding="utf-8")
+    doc = _read(path)
+
+    # A tag can be moved to other code; a commit cannot. The release beside it is
+    # the whole one, so that a reader can look it up at its source.
+    lines = [line.split("uses:", 1)[1].strip() for line in text.splitlines() if re.match(r"\s*(?:-\s+)?uses:", line)]
+    assert lines, "no action found -- has the way they are written changed?"
+    for line in lines:
+        action, _, release = line.partition(" ")
+        assert USES.fullmatch(action), f"not pinned to a full commit: {line}"
+        assert RELEASE.fullmatch(release.strip()), f"the release is not named as vX.Y.Z: {line}"
+    steps = [step for job in doc["jobs"].values() for step in job.get("steps", [])]
+    assert len(lines) == sum("uses" in step for step in steps), "an action is written in a form this test does not read"
+    assert not any("uses" in job for job in doc["jobs"].values()), "a job that calls another workflow is not read here"
+
+    # Everything that runs after a checkout can read a token it leaves on disk.
+    for step in steps:
+        if str(step.get("uses", "")).startswith("actions/checkout@"):
+            assert step.get("with", {}).get("persist-credentials") is False, step
+
+        # So a step that pushes asks for its login itself, from its own environment.
+        push = re.search(r"^\s*git push\b", step.get("run", ""), re.M)
+        if push:
+            assert re.search(r"^\s*gh auth setup-git$", step["run"][: push.start()], re.M), step["name"]
+            assert "GH_TOKEN" in step["env"]
+
+    triggers = doc[True] if True in doc else doc["on"]
+    assert set(triggers) <= TRIGGERS, f"a trigger no workflow here has had: {sorted(set(triggers) - TRIGGERS)}"
+
+    allowed = RIGHTS.get(path.name, READ_ONLY)
+    assert doc["permissions"] == allowed, "the rights of a workflow are written in RIGHTS too"
+    for name, job in doc["jobs"].items():
+        assert set(job.get("permissions", {}).items()) <= set(allowed.items()), f"{name} asks for more than the file"
+
+
+def test_the_rules_for_workflows_read_the_files_there_are():
+    assert len(WORKFLOWS) >= 9 and EXAMPLE.is_file()
+    assert set(RIGHTS) <= {path.name for path in WORKFLOWS}
+
+
+def test_a_key_written_twice_is_refused():
+    with pytest.raises(yaml.YAMLError, match="written twice"):
+        yaml.load("a:\n  with: 1\n  if: x\n  with: 2\n", Loader=_OneOfEachKey)  # noqa: S506 - a SafeLoader
+
+
+def test_the_example_pins_what_the_real_workflows_pin():
+    """Dependabot does not read the example, so a real workflow's update leaves it behind."""
+    def pins(path):
+        return dict(re.findall(r"uses:\s*([\w./-]+)@([0-9a-f]{40} # v[\d.]+)", path.read_text(encoding="utf-8")))
+
+    real = {name: pin for path in WORKFLOWS for name, pin in pins(path).items()}
+    assert pins(EXAMPLE) and pins(EXAMPLE).items() <= real.items()
+    for path in WORKFLOWS:
+        assert pins(path).items() <= real.items(), f"{path.name} pins an action at another release than the rest"
+
+
+def test_a_job_that_reads_a_secret_runs_on_main_in_an_environment():
+    """A dispatch names any branch, and the run takes the workflow and the scripts of that branch: one
+    pushed with a changed `prefetch_feeds.py` ran it with every feed key. The `if:` is the first layer only,
+    since a branch can carry a workflow without it. An environment limited to `main` stops that one, and no
+    file here can show whether it is (SECURITY.md says what its owner sets). The agent's environment is
+    another one than the feeds', so that one edited line cannot hand it a feed key."""
+    found = {}
+    for path in WORKFLOWS:
+        for name, job in _jobs(path).items():
+            if re.search(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", json.dumps(job)):
+                assert "github.ref == 'refs/heads/main'" in job.get("if", ""), f"{path.name}: {name}"
+                assert "||" not in job["if"] and "always()" not in job["if"], f"{path.name}: {name}"
+                found[path.name, name] = job.get("environment")
+    agent = {key for key in found if "claude-code-action" in json.dumps(_jobs(WORKFLOWS[0].parent / key[0])[key[1]])}
+    assert agent == {("scheduled-report.yml", "generate")}
+    assert {key: value for key, value in found.items() if value != ("model" if key in agent else "feeds")} == {}
+    assert len(found) == 6
+
+
+def test_dependabot_watches_every_pinned_package_and_every_copy_of_an_action():
+    """REGRESSION: no Python update arrived from August 2026 to January 2027. Five archived pull requests
+    filled a limit of five, and no test read this file. What GitHub then does with it no test here can see."""
+    entries = _read(ROOT / ".github" / "dependabot.yml")["updates"]
+    assert sorted(entry["package-ecosystem"] for entry in entries) == ["github-actions", "pip"]
+
+    for entry in entries:
+        assert entry["cooldown"] == {"default-days": 7} and entry["schedule"]["interval"] == "weekly"
+        assert "labels" not in entry, "the repository has no such label, and Dependabot then comments on every PR"
+
+    actions, packages = sorted(entries, key=lambda entry: entry["package-ecosystem"])
+    assert packages["directory"] == "/mcp" and packages["open-pull-requests-limit"] > 5
+    # Every package in one pull request: each one that moves a version needs the locked file written again.
+    assert packages["groups"] == {"mcp-dependencies": {"patterns": ["*"]}}
+    # The example is held to the workflows' pins above, so the two have to move in one pull request.
+    assert actions["directories"] == ["/", "/" + EXAMPLE.parent.relative_to(ROOT).as_posix()]
+    assert actions["groups"] == {"github-actions": {"patterns": ["actions/*"]}}

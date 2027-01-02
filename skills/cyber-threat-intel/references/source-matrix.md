@@ -59,7 +59,6 @@ Rules for changing this list (they bind `original-prompt.md` and the `standalone
 - Q-Feeds — qfeeds.com — real-time IP/URL/DNS CTI feeds; STIX/TAXII; MITRE ATT&CK mapped; aggregated from 2500+ sources; NGFW/SIEM/SOAR integration; subscription required [SHOULD]
 
 **Attack Surface & Exposure Intelligence**
-- BinaryEdge — binaryedge.io — threat intelligence and attack surface [SHOULD]
 - ONYPHE — onyphe.io — cyber defense search engine [SHOULD]
 - SecurityTrails — securitytrails.com — DNS and domain intelligence [SHOULD]
 

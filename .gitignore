@@ -14,6 +14,9 @@ Desktop.ini
 .env
 *.key
 credentials.*
+# The server's registration here is .claude-plugin/plugin.json. One written for
+# a checkout can hold feed keys, so it stays out of a commit.
+.mcp.json
 
 # Temp files
 *.tmp

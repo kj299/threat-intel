@@ -76,8 +76,9 @@ DEFAULT_FEED_TYPES = list(FEED_TYPES.keys())
 CACHE_TTL_SECONDS = 21600
 _CACHE_KEY = "vulncheck_kev"
 
-# 1000 is the index's own default and maximum page size; the recorded response
-# reports total_pages=6 for 5,229 entries at that limit. MAX_PAGES is a ceiling
+# Sent with every request: without it VulnCheck gives 100 documents a page
+# (docs.vulncheck.com, read 2027-01-02). The recorded answers confirm 1000 in
+# ``_meta.limit``, with total_pages=6 for 5,229 entries. MAX_PAGES is a ceiling
 # against an upstream that reports a runaway total_pages, not the expected stop
 # — the normal stop is page >= total_pages.
 PAGE_LIMIT = 1000
@@ -308,6 +309,11 @@ class VulnCheckAdapter:
         ``consulted``. Under-reporting a source while calling it consulted is
         the coverage-inflation failure the honesty rules exist to prevent.
 
+        VulnCheck may send fewer entries than asked for "even when more follow",
+        and then sets ``_meta.truncated``. Its documentation describes that for
+        the cursor and not for page numbers, so here it is said and not guessed.
+        No recorded answer carries it.
+
         ``guard_parsed`` is applied ONCE over the whole walk, not per page: an
         empty final page is normal termination, not a format break.
         """
@@ -317,6 +323,7 @@ class VulnCheckAdapter:
         page = 1
         total_pages = 1
         total_documents: object = None
+        shortened = 0
 
         async with self._make_client(token) as client:
             while page <= min(total_pages, MAX_PAGES):
@@ -335,6 +342,7 @@ class VulnCheckAdapter:
                         vulns.extend(records)
                 seen += len(entries)
 
+                shortened += meta.get("truncated") is True
                 total_documents = meta.get("total_documents")
                 reported = meta.get("total_pages")
                 if isinstance(reported, int) and reported > 0:
@@ -348,6 +356,11 @@ class VulnCheckAdapter:
             if total_pages > MAX_PAGES
             else []
         )
+        if shortened:
+            notes.append(
+                f"VulnCheck KEV: marked {shortened} of its pages as shortened; "
+                f"{seen:,} records were read, and some may be missing"
+            )
 
         guard_parsed(
             "VulnCheck KEV",

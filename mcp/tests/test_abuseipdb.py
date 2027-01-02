@@ -10,7 +10,11 @@ from __future__ import annotations
 import pytest
 from pytest_httpx import HTTPXMock
 
+from threat_intel_mcp import server
 from threat_intel_mcp.adapters.abuseipdb import AbuseIPDBAdapter, _normalize_entry
+from threat_intel_mcp.fanout import FeedSource, fan_out
+from threat_intel_mcp.normalize import finalize_iocs
+from threat_intel_mcp.resilience import CircuitBreaker
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -232,3 +236,40 @@ class TestAbuseIPDBAdapterFetch:
         httpx_mock.add_response(url=_MOCK_URL, match_params=_MOCK_PARAMS, json=_MOCK_RESPONSE)
         result = await adapter.fetch()
         assert result.latency_ms >= 0
+
+    @pytest.mark.asyncio
+    async def test_ipv6_rows_survive_the_final_check(self, adapter, httpx_mock: HTTPXMock):
+        """REGRESSION: every row was labelled IPv4. AbuseIPDB mixes both
+        versions in one list, and finalize_iocs drops an address that does not
+        match its label, so the IPv6 rows were lost and nothing said so."""
+        response = {
+            "data": [
+                {"ipAddress": "198.51.100.7", "abuseConfidenceScore": 100},
+                {"ipAddress": "2001:db8::7", "abuseConfidenceScore": 100},
+                {"ipAddress": "not-an-address", "abuseConfidenceScore": 100},
+            ]
+        }
+        httpx_mock.add_response(url=_MOCK_URL, match_params=_MOCK_PARAMS, json=response)
+        result = await adapter.fetch()
+        assert {i["value"]: i["type"] for i in finalize_iocs(result.iocs)} == {
+            "198.51.100.7": "IPv4",
+            "2001:db8::7": "IPv6",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_spent_day_is_asked_for_once(self, adapter, httpx_mock: HTTPXMock):
+        """The free plan allows 5 blocklist requests a day, and a 429 lasts until
+        midnight UTC. Taken for a passing fault, each call through the fan-out
+        sent two more."""
+        httpx_mock.add_response(url=_MOCK_URL, match_params=_MOCK_PARAMS, status_code=429, is_reusable=True)
+        source = FeedSource(
+            adapter=adapter, tier=3, name="AbuseIPDB",
+            breaker=CircuitBreaker("AbuseIPDB"), no_retry_on=server._CONFIG_ERRORS,
+        )
+
+        result = await fan_out([source], retry_kwargs={"base_delay": 0})
+
+        assert len(httpx_mock.get_requests()) == 1
+        [degraded] = result["sources_degraded"]
+        assert degraded["status"] == "unverified"
+        assert degraded["error"].startswith("AccountLimitError: ") and "midnight UTC" in degraded["error"]

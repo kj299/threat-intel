@@ -24,15 +24,29 @@ jobs:
   validate:
     name: JSON, YAML, and schema conformance
     runs-on: ubuntu-latest
+    env:
+      # Python puts the folder it is started in first on its import path, for a
+      # script on standard input and for `-m`: a yaml.py at the root was what
+      # `import yaml` below loaded, and could end every check with success.
+      PYTHONSAFEPATH: "1"
     # A job with no limit runs for six hours before GitHub stops it. The checks
     # themselves take about ten seconds on a laptop (scripts/validate.py runs
     # the same steps); the rest is the checkout and the installs. 15 leaves
     # room for a slow package index and still ends a hung step within the hour.
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      # Before anything of this tree runs. Most steps below start Python at the
+      # root, which could import a module from there by its name: a planted one
+      # ran first, took itself out of what this reads, and the check found
+      # nothing. Isolated (-I), so that it imports nothing from the checkout.
+      - name: "No file makes an agent or editor run something unasked (the AI Hulud and skills.sh paths)"
+        run: python3 -I scripts/check_agent_startup.py
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Issue #81: pinned, not "3.x" — a floating version silently jumps to
           # each new CPython the day GitHub's runners adopt it.
@@ -41,7 +55,8 @@ jobs:
       - name: Install dependencies (pinned)
         # Issue #80: same lock as the mcp-tests job — these packages are
         # part of that resolved set, so both jobs agree on versions.
-        run: python -m pip install --require-hashes --no-deps -r mcp/requirements-locked.txt
+        run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r mcp/requirements-locked.txt
 
       - name: "Relative markdown links resolve (issue #86)"
         run: |
@@ -945,7 +960,7 @@ jobs:
         # and this job's own keys to what they are.
         run: python -m pytest -q -p no:cacheprovider mcp/tests/test_agent_isolation.py mcp/tests/test_report_workflow.py mcp/tests/test_agent_tools.py
 
-      - name: "No file makes an agent or editor run something unasked (the AI Hulud and skills.sh paths)"
+      - name: The startup check's own tests, and the check once more
         run: |
           # A repository can carry agent settings with a hook, a task that runs
           # when the folder opens, a Cursor rule, an MCP server, plugin hooks or
@@ -953,9 +968,11 @@ jobs:
           # editor acts on them as soon as the folder is opened.
           # The check reads every tracked file and fails on one that
           # scripts/agent-startup-allow.json does not list. It imports the
-          # standard library only, and its own tests run first.
+          # standard library only. It ran before anything else of this tree, as
+          # this job's first step; its tests run here.
           python -m unittest discover -s scripts/tests -p "test_*.py"
-          python scripts/check_agent_startup.py
+          python3 -I scripts/check_agent_startup.py
+
       - name: Plugin manifest (.claude-plugin/plugin.json)
         run: |
           python <<'PY'
@@ -999,18 +1016,19 @@ jobs:
           # The bundled server must launch by module, not via the console script:
           # that shim is missing from PATH on common Windows installs (issue #76).
           #
-          # And with -P, always. `python -m` alone puts the working directory
+          # And with -P and -E, always. `python -m` alone puts the working directory
           # first on the import path, and a plugin's server starts in whatever
           # folder the session was opened in. A `threat_intel_mcp.py` there, or a
           # folder named like a package the server imports (this repository has
           # an `mcp/` folder at its root), would be loaded in place of the
           # installed code, in the process that holds the feed keys. -P leaves
-          # the working directory off the import path.
+          # the working directory off the import path, and -E ignores a
+          # PYTHONPATH whose empty part would put it back.
           #
           # The whole entry is compared, not its first words: `bash -m
           # threat_intel_mcp` begins with the same two arguments and runs a file
           # of that name from the working directory.
-          launch = {"command": "python", "args": ["-P", "-m", "threat_intel_mcp"]}
+          launch = {"command": "python", "args": ["-P", "-E", "-m", "threat_intel_mcp"]}
           servers = manifest.get("mcpServers")
           server = servers.get("threat-intel") if isinstance(servers, dict) else None
           if not isinstance(server, dict):
@@ -1025,7 +1043,7 @@ jobs:
           # the module (`-m threat_intel_mcp.render` is a different program; a
           # full stop that ends a sentence is not), in its shell form or as a
           # JSON `args` list.
-          shown = re.compile(r'(?:(-P\s+)?-m\s+threat_intel_mcp(?!\w|\.\w))|(?:("-P",\s*)?"-m",\s*"threat_intel_mcp")')
+          shown = re.compile(r'(?:(-P\s+-E\s+)?-m\s+threat_intel_mcp(?!\w|\.\w))|(?:("-P",\s*"-E",\s*)?"-m",\s*"threat_intel_mcp")')
           documents = [pathlib.Path("README.md"), pathlib.Path("mcp/README.md")] + sorted(
               p for p in pathlib.Path("docs").rglob("*.md") if "releases" not in p.parts
           )
@@ -1035,7 +1053,7 @@ jobs:
                   for match in shown.finditer(line):
                       found += 1
                       if not (match.group(1) or match.group(2)):
-                          errors.append(f"{document}:{number} shows the launch line without -P: {line.strip()[:100]!r}")
+                          errors.append(f"{document}:{number} shows the launch line without -P -E: {line.strip()[:100]!r}")
           if not found:
               errors.append("found no launch line in README.md, mcp/README.md or docs/ -- has its wording changed? "
                             "This check would pass forever.")
@@ -1045,7 +1063,7 @@ jobs:
               for e in errors:
                   print(f"  {e}")
               sys.exit(1)
-          print(f"OK: plugin manifest '{name}' v{truth} ships {skill_md} and launches the server by module with -P")
+          print(f"OK: plugin manifest '{name}' v{truth} ships {skill_md} and launches the server by module with -P -E")
           PY
 
   mcp-tests:
@@ -1067,18 +1085,20 @@ jobs:
       run:
         working-directory: mcp
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Install package and dev dependencies (pinned)
-        # Issue #80: -c pins the exact transitive set. ruff and coverage are in
-        # the dev extra, so lint runs at a pinned version too — an unpinned ruff
-        # 0.16.0 previously broke the build mid-PR.
+        # Issue #80: the locked file fixes each package's version and the digest
+        # of its files. ruff and coverage are in it, so lint runs at a pinned
+        # version too — an unpinned ruff 0.16.0 previously broke the build mid-PR.
         run: |
-          python -m pip install --require-hashes --no-deps -r requirements-locked.txt
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r requirements-locked.txt
           python -m pip install --no-deps --no-build-isolation -e .
 
       - name: Run tests
@@ -1092,10 +1112,9 @@ jobs:
         # target and no CI report at all, so the shortfall was invisible for a
         # month; the report was then made visible-but-non-gating because no one
         # had agreed to a floor. The floor is now agreed: 90%, the original #82
-        # target. TOTAL sat at 97% when last measured (2026-10-03), so the 90% floor leaves headroom
-        # for the transports/misp_zmq.py subscribe loop (live-only, untestable
-        # without a ZeroMQ endpoint) while still failing the build if a suite is
-        # deleted or a new untested module lands.
+        # target. TOTAL was 97% when last read (2027-01-01), so the floor leaves
+        # room for a change that is hard to test and still fails the build if a
+        # suite is deleted or a new untested module lands.
         #
         # NOT piped through `tail`: a pipe hands the step tail's exit code and
         # silently swallows coverage's fail-under signal. `--skip-covered` keeps

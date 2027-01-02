@@ -51,7 +51,9 @@ response on a private report"* — with no detail — is a reasonable nudge.
 
 The `main` branch is what is supported. Fixes land there; there is no
 backporting to earlier tags, and released versions are not maintained in
-parallel. Pin a tag if you need stability, but track `main` for fixes.
+parallel. Pin a commit of `main` if you need stability, and move it for fixes.
+The one tag, `1.0.0` (June 2026), is from before the MCP server and most of the
+protections listed below.
 
 ## What is in scope
 
@@ -83,6 +85,29 @@ Most valuable first:
 - **Missing hardening with no demonstrated impact.** A concrete path to harm
   makes a report actionable; a scanner's output on its own usually does not.
 
+## Keys that only main can use
+
+Anyone who can push a branch can also start a workflow *of that branch*: a manual run names
+the branch, and GitHub then runs the workflow file and the scripts found there. A secret
+saved for the whole repository is handed to it. The `if:` that holds every key-reading job to
+`main` does not help there, because the branch can carry a copy without it, and branches from
+before that line, or from before a fix to one of these workflows, have none.
+
+So each job that reads a key names an **environment**: `feeds` for the jobs that fetch, `model`
+for the report agent, so that the agent cannot be handed a feed key by one changed line. GitHub
+makes an environment by itself the first time a job names it, with no rules, and then nothing has
+changed yet. The owner of the repository finishes it, once:
+
+1. Settings, Environments: open `feeds` and `model` (or make them), and under deployment
+   branches choose *Selected branches and tags* with the one entry `main`.
+2. Save the feed keys in `feeds` and the model credential in `model`, under the names they have
+   now.
+3. Delete the same secrets under Settings, Secrets and variables, Actions. **This is the step
+   that closes it:** a secret left there still goes to every branch.
+4. Delete old branches that are no longer needed.
+
+Scheduled runs start from `main` and are not affected.
+
 ## What this project already does
 
 So you can tell the difference between a gap and a deliberate choice:
@@ -96,8 +121,10 @@ So you can tell the difference between a gap and a deliberate choice:
   every credential header the adapters actually send, and every committed
   cassette is re-scanned on each PR.
 - Every workflow installs by digest. `mcp/requirements-locked.txt` holds the SHA-256 of every file
-  of every pinned release, the build tool included, and pip is told to require them; several of
-  the jobs that install hold every feed credential while they do. A test fails on a workflow that
+  of every pinned release, the build tool included, and pip is told to require them and to take
+  built files only, because installing from a source archive runs its build script. No install
+  step holds a credential, but five jobs go on to run what they installed in a step that does:
+  four hold every feed credential and one holds the abuse.ch key. A test fails on a workflow that
   installs another way.
 - Audit logging redacts credential-shaped values (`audit.py`). A failure's reason, in a tool
   result, a log line or the prefetch artifact, is the message of one of this package's own
@@ -110,11 +137,12 @@ So you can tell the difference between a gap and a deliberate choice:
   without following redirects. The MISP ZeroMQ transport is
   bring-your-own-endpoint by design, has no allowlist, and is not exposed as a
   server tool.
-- The server and its two command-line modules are launched with `-P` (`python -P -m threat_intel_mcp`).
-  Without it Python puts the folder it is started in first on its import path, and an MCP client
+- The server and its two command-line modules are launched with `-P` and `-E`
+  (`python -P -E -m threat_intel_mcp`). Without `-P` Python puts the folder it is started in first on its import path, and an MCP client
   starts the server in whatever folder the session was opened in: a look-alike module in a cloned
-  repository would run in the process that holds the feed keys. A test fails on any maintained
-  file that shows a launch without the flag.
+  repository would run in the process that holds the feed keys. `-E` makes Python ignore
+  `PYTHONPATH`: an empty part in that variable means the working directory, and put the folder
+  back in spite of `-P`. A test fails on any maintained file that shows a launch without both.
 - HashiCorp Vault is supported for non-local deployments;
   `EnvCredentialProvider` documents itself as development-only.
 - Both credential providers hand out a value without the white space around it and refuse

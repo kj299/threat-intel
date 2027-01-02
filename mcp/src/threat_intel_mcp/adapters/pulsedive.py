@@ -17,8 +17,8 @@ is used on every logged URL; see ``shodan.py``, which has the same exposure.
 The quota is the design constraint
 ----------------------------------
 A free Pulsedive account allows **50 requests/day and 500/month** -- an order
-of magnitude tighter than VirusTotal's 500/day, and the tightest budget of any
-source in this server. Two consequences, both load-bearing:
+of magnitude tighter than VirusTotal's 500/day. Only AbuseIPDB's free plan allows
+fewer a day, 5 for its blocklist. Two consequences, both load-bearing:
 
 1. **This is a feed, not an enrichment.** Per-indicator lookup would exhaust a
    day's budget on fifty indicators. ``explore.php`` returns many indicators in

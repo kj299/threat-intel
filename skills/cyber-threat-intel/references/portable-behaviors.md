@@ -10,6 +10,8 @@ The sibling detection pack kj299/siem_fun publishes the behaviors of its agentic
 - [behaviors.json](https://raw.githubusercontent.com/kj299/siem_fun/main/examples/agentic-ai-attacks/behaviors.json) — the same records with each platform's details nested, for a script or an agent.
 - [Porting steps](https://github.com/kj299/siem_fun/blob/main/README.md#download-the-behaviors-and-port-them-to-your-own-environment) — how a team takes a record to its own tools.
 
+The two addresses follow that repository's `main` branch, so a later download can hold other text and other searches. To take the list at one commit, read the commit with `git ls-remote https://github.com/kj299/siem_fun.git refs/heads/main` and put it in place of `main` in both addresses. Keep the commit beside the files, and read the difference between the two commits before loading a newer copy: its searches run in the reader's own tools.
+
 ## What a record holds
 
 | Field | What it holds |
@@ -61,4 +63,5 @@ The scope counts as well as the findings because a report that retrieved little 
 AI-orchestrated intrusion and for agents that have been turned (behaviors.csv, behaviors.json). Each record
 gives the pattern in prose, the log sources it needs, and its ATT&CK IDs where it has any. It is a detection
 catalogue, not a source for this report: the list is `needs_validation`, and no record has been run on a live tenant.
+The links follow that repository's `main`: keep the commit you took, and read what changed before loading a newer copy.
 ```
